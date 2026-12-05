@@ -50,6 +50,27 @@ interface LyricsRepository {
     suspend fun wordTimes(track: Track, durationMs: Long): Lyrics?
 
     /**
+     * How far the user has moved these words of [track] against its music.
+     *
+     * For words that were timed on another recording of the song: one with a longer
+     * opening, or with the silence at its start cut off. It is kept for the song, but
+     * only for the words it was made against. Other words for the same song (a different
+     * record from the service, a lyrics file put beside the song since) have their own
+     * timing, and start from nothing.
+     *
+     * @param lyrics the words that are showing.
+     */
+    suspend fun timingOf(track: Track, lyrics: Lyrics): LyricsTiming
+
+    /**
+     * Keeps how far the words of [track] are moved. Nothing puts them back on their own
+     * times. Returns at once, and what is kept is kept in the order it was asked.
+     *
+     * @param basis which words this was measured against, as [timingOf] gave it.
+     */
+    fun setTiming(track: Track, basis: String, offsetMs: Long)
+
+    /**
      * Deletes every set of words that was fetched online, and what is remembered of the
      * looks that found nothing. Words in the songs' own files are not Mellow's to delete.
      *
@@ -57,6 +78,14 @@ interface LyricsRepository {
      */
     suspend fun deleteDownloaded(): Int
 }
+
+/**
+ * @property offsetMs how far the words are moved against the music, in milliseconds. More
+ *   than nothing shows them later than their own times say; less shows them earlier.
+ * @property basis which set of words that was measured against. Handed back to
+ *   [LyricsRepository.setTiming] when the user moves them.
+ */
+data class LyricsTiming(val offsetMs: Long, val basis: String)
 
 /** What looking for a song's words came to. */
 sealed interface LyricsResult {

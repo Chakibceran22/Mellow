@@ -1,6 +1,7 @@
 package com.mellow.feature.player
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
@@ -97,6 +98,16 @@ class PlayerViewModel(
     private var lyricsOf: String? = null
 
     /**
+     * How far the user has moved the words of that track against its music, in
+     * milliseconds: later is more, earlier is less. For words timed on another recording.
+     */
+    var lyricsOffsetMs: Long by mutableLongStateOf(0L)
+        private set
+
+    /** Which words [lyricsOffsetMs] was measured against. A nudge is kept for those words and no others. */
+    private var lyricsTimingBasis = ""
+
+    /**
      * What to show of the words of the track with this id: [lyricsView] when it is about
      * that track, and still looking when it is about the one before, so that one song's
      * words are never shown over another.
@@ -153,10 +164,15 @@ class PlayerViewModel(
         if (!again && lyricsOf == track.id && (lyricsView !is LyricsView.Looking || lyricsJob?.isActive == true)) return
         lyricsOf = track.id
         lyricsView = LyricsView.Looking
+        lyricsOffsetMs = 0L
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             val result = lyrics.find(track, now.durationMs, again)
+            // With the words, how far these were moved the last time, so that they come up already in step.
+            val timing = (result as? LyricsResult.Found)?.let { lyrics.timingOf(track, it.lyrics) }
             if (lyricsOf != track.id) return@launch
+            lyricsOffsetMs = timing?.offsetMs ?: 0L
+            lyricsTimingBasis = timing?.basis.orEmpty()
             lyricsView = when (result) {
                 is LyricsResult.Found -> LyricsView.Showing(result.lyrics)
                 LyricsResult.Instrumental -> LyricsView.Instrumental
@@ -167,9 +183,41 @@ class PlayerViewModel(
             // got them timed word by word. What is showing does not wait for the answer.
             if (result is LyricsResult.Found) {
                 val wordByWord = lyrics.wordTimes(track, now.durationMs) ?: return@launch
-                if (lyricsOf == track.id) lyricsView = LyricsView.Showing(wordByWord)
+                // They may be another record's words, timed differently. A nudge made for the old ones does not go with them.
+                val retimed = lyrics.timingOf(track, wordByWord)
+                if (lyricsOf == track.id) {
+                    lyricsOffsetMs = retimed.offsetMs
+                    lyricsTimingBasis = retimed.basis
+                    lyricsView = LyricsView.Showing(wordByWord)
+                }
             }
         }
+    }
+
+    /** The user moved the words of the song that is on: [stepMs] later, or earlier if it is less than nothing. */
+    fun nudgeLyrics(stepMs: Long) = moveLyricsTo(lyricsOffsetMs + stepMs)
+
+    /** The user put the words back on their own times. */
+    fun putLyricsOnTime() = moveLyricsTo(0L)
+
+    private fun moveLyricsTo(offsetMs: Long) {
+        val track = playback.state.value.track ?: return
+        // Only for the song whose words are showing.
+        if (lyricsOf != track.id || lyricsView !is LyricsView.Showing) return
+        val moved = offsetMs.coerceIn(-FurthestLyricsNudgeMs, FurthestLyricsNudgeMs)
+        if (moved == lyricsOffsetMs) return
+        lyricsOffsetMs = moved
+        lyrics.setTiming(track, lyricsTimingBasis, moved)
+    }
+
+    /**
+     * A line of the words was tapped: play from where it is sung. Never from past the end
+     * of the song, which the player would take for the song being over, and go on to the next.
+     */
+    fun seekToLine(positionMs: Long) {
+        val length = playback.state.value.durationMs
+        val last = if (length > 0L) (length - EndMarginMs).coerceAtLeast(0L) else Long.MAX_VALUE
+        playback.seekTo(positionMs.coerceIn(0L, last))
     }
 
     // ── The queue and the transport ─────────────────────────────────────────
@@ -203,7 +251,13 @@ class PlayerViewModel(
     fun cycleRepeat() = playback.cycleRepeat()
 
     companion object {
+        /** How near the end of a song a tapped line may start it. */
+        private const val EndMarginMs = 1_000L
+
         fun factory(playback: PlaybackController, lyrics: LyricsRepository): ViewModelProvider.Factory =
             viewModelFactory { initializer { PlayerViewModel(playback, lyrics) } }
     }
 }
+
+/** The furthest a song's words can be moved either way. Past this they are not the same recording's at all. */
+internal const val FurthestLyricsNudgeMs = 10_000L

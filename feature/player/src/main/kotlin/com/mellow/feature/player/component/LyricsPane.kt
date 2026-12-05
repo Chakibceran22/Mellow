@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -38,6 +41,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Velocity
@@ -48,14 +52,18 @@ import com.mellow.core.designsystem.component.Button
 import com.mellow.core.designsystem.component.ButtonKind
 import com.mellow.core.designsystem.component.SkeletonTextLine
 import com.mellow.core.designsystem.component.Text
+import com.mellow.core.designsystem.component.pressable
 import com.mellow.core.designsystem.light.prefersReducedMotion
 import com.mellow.core.designsystem.theme.MellowMotion
 import com.mellow.core.designsystem.theme.MellowTheme
+import com.mellow.core.designsystem.theme.tabular
 import com.mellow.core.model.Lyrics
 import com.mellow.core.model.LyricsSource
+import com.mellow.feature.player.FurthestLyricsNudgeMs
 import com.mellow.feature.player.LyricsView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlin.math.abs
 
 /**
  * The words of the song that is on, where its cover was.
@@ -87,7 +95,11 @@ import kotlinx.coroutines.flow.first
  *   is redrawn from one frame to the next unless it is.
  * @param awake keep the screen from going dark: while words are showing and the music
  *   plays, when the screen is being read and not touched.
- * @param onSeek a line was tapped: play from this many milliseconds in.
+ * @param offsetMs how far the user has moved this song's words against its music, in
+ *   milliseconds: more than nothing and every line and word comes that much later.
+ * @param onSeek a line was tapped: play from this many milliseconds into the music.
+ * @param onNudge the user moved the words by this many milliseconds, later or earlier.
+ * @param onOnTime the user put the words back on their own times.
  * @param onPullDown the words were pulled down past their own top. That is the pull that
  *   closes the player from anywhere else on it, and it should close it from here too.
  * @param onAllowOnline the user chose to let Mellow look for words online.
@@ -101,7 +113,10 @@ internal fun LyricsPane(
     now: () -> Long,
     playing: Boolean,
     awake: Boolean,
+    offsetMs: Long,
     onSeek: (Long) -> Unit,
+    onNudge: (Long) -> Unit,
+    onOnTime: () -> Unit,
     onPullDown: () -> Unit,
     onAllowOnline: () -> Unit,
     onLookAgain: () -> Unit,
@@ -119,7 +134,7 @@ internal fun LyricsPane(
 
             is LyricsView.Showing ->
                 if (view.lyrics.synced) {
-                    Followed(song, view.lyrics, position, now, playing, onSeek, onPullDown)
+                    Followed(song, view.lyrics, position, now, playing, offsetMs, onSeek, onNudge, onOnTime, onPullDown)
                 } else {
                     Plain(song, view.lyrics, onPullDown)
                 }
@@ -183,7 +198,10 @@ private fun Followed(
     position: State<Long>,
     now: () -> Long,
     playing: Boolean,
+    offsetMs: Long,
     onSeek: (Long) -> Unit,
+    onNudge: (Long) -> Unit,
+    onOnTime: () -> Unit,
     onPullDown: () -> Unit,
 ) {
     val lines = lyrics.lines
@@ -200,19 +218,26 @@ private fun Followed(
         still = context.prefersReducedMotion()
         onPauseOrDispose { }
     }
-    val askNow = rememberUpdatedState(now)
+    // Where the song is as the words are to take it. Moved later by the user, the words
+    // are told a time that much behind the player's, so each line and word comes that much
+    // after its own time; moved earlier, a time ahead of it.
+    val wordsNow = remember(now, offsetMs) { { now() - offsetMs } }
+    val askNow = rememberUpdatedState(wordsNow)
+    // Read where it is needed and not before, so that moving the words composes no line again.
+    val offsetNow = rememberUpdatedState(offsetMs)
     // Told where the song is as it is made, so that the first frame already has the right lines lit.
     val clock = remember(lyrics, still) {
-        LyricsClock(lines, askNow, still).also { it.moveTo(now(), playing) }
+        LyricsClock(lines, askNow, still).also { it.moveTo(wordsNow(), playing) }
     }
     // While the music plays the clock is told where the song is once for each frame, and
     // only then: with the music stopped, or the words away, no frame is asked for. While
-    // it stands still the clock hears of it when the player reports a new place.
+    // it stands still the clock hears of it when the player reports a new place, or when
+    // the words are moved: then the lines change under the finger, music or no music.
     LaunchedEffect(clock, playing) {
         if (playing) {
             while (true) withFrameNanos { clock.moveTo(askNow.value(), playing = true) }
         } else {
-            snapshotFlow { position.value }.collect { clock.moveTo(askNow.value(), playing = false) }
+            snapshotFlow { position.value - offsetNow.value }.collect { clock.moveTo(askNow.value(), playing = false) }
         }
     }
     val current = clock.leading
@@ -257,37 +282,132 @@ private fun Followed(
     // The player's title size, with one thing changed: each line reads in the direction of its own letters.
     val title = MellowTheme.type.title
     val style = remember(title) { title.copy(textDirection = TextDirection.Content, textAlign = TextAlign.Start) }
-    LazyColumn(
-        state = list,
-        modifier = Modifier.fillMaxSize().nestedScroll(pullDown),
-        // Room under the last line for it to come up to where the sung line sits.
-        contentPadding = PaddingValues(top = 8.dp, bottom = 180.dp),
-    ) {
-        items(
-            count = lines.size,
-            key = { it },
-            contentType = { if (lines[it].text.isEmpty()) "gap" else if (lines[it].words != null) "words" else "line" },
-        ) { index ->
-            val line = lines[index]
-            if (line.text.isEmpty()) {
-                // A stretch with no singing.
-                Spacer(Modifier.height(GapHeight))
-            } else {
-                TimedLine(
-                    line = line,
-                    index = index,
-                    clock = clock,
-                    style = style,
-                    onClick = {
-                        line.startMs?.let(onSeek)
-                        // Whoever picks a line wants to go on from it.
-                        following = true
-                    },
-                )
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = list,
+            modifier = Modifier.weight(1f).fillMaxWidth().nestedScroll(pullDown),
+            // Room under the last line for it to come up to where the sung line sits.
+            contentPadding = PaddingValues(top = 8.dp, bottom = 180.dp),
+        ) {
+            items(
+                count = lines.size,
+                key = { it },
+                contentType = { if (lines[it].text.isEmpty()) "gap" else if (lines[it].words != null) "words" else "line" },
+            ) { index ->
+                val line = lines[index]
+                if (line.text.isEmpty()) {
+                    // A stretch with no singing.
+                    Spacer(Modifier.height(GapHeight))
+                } else {
+                    TimedLine(
+                        line = line,
+                        index = index,
+                        clock = clock,
+                        style = style,
+                        onClick = {
+                            // To where this line is sung in the music, which is not its own time once the words are moved.
+                            line.startMs?.let { onSeek(it + offsetNow.value) }
+                            // Whoever picks a line wants to go on from it.
+                            following = true
+                        },
+                    )
+                }
             }
+            item(key = "source", contentType = "source") { SourceLine(lyrics.source) }
         }
-        item(key = "source", contentType = "source") { SourceLine(lyrics.source) }
+        Timing(offsetMs, onNudge, onOnTime)
     }
+}
+
+/**
+ * Moves the words against the music, a tenth of a second at a time. Words are timed on
+ * one recording of a song, and the file on the phone may be another: the same song with a
+ * longer opening, or with the silence before it cut. They are then early or late by the
+ * same amount all the way through, and this is how that amount is taken out.
+ *
+ * Quiet, under the words: two words to press and, between them, how far things stand
+ * from where they started. That turns green once the words are moved, and a press on it
+ * puts them back.
+ */
+@Composable
+private fun Timing(offsetMs: Long, onNudge: (Long) -> Unit, onOnTime: () -> Unit) {
+    val colors = MellowTheme.colors
+    val moved = offsetMs != 0L
+    val standing = timingOf(offsetMs)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TimingStep(
+            text = "Earlier",
+            label = "Show the words earlier",
+            standing = standing,
+            enabled = offsetMs > -FurthestLyricsNudgeMs,
+            alignment = Alignment.CenterStart,
+            onClick = { onNudge(-NudgeMs) },
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .then(if (moved) Modifier.pressable(onClick = onOnTime, onClickLabel = "Put the words back on time", pressedScale = 0.97f) else Modifier)
+                .heightIn(min = StepHeight),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = standing,
+                style = MellowTheme.type.caption.tabular,
+                color = if (moved) colors.accent else colors.inkFaint,
+                maxLines = 1,
+            )
+        }
+        TimingStep(
+            text = "Later",
+            label = "Show the words later",
+            standing = standing,
+            enabled = offsetMs < FurthestLyricsNudgeMs,
+            alignment = Alignment.CenterEnd,
+            onClick = { onNudge(NudgeMs) },
+        )
+    }
+}
+
+/**
+ * One of the two words that move the lyrics. As large to the finger as any button, with
+ * the word itself kept against the edge the lyrics are set to.
+ *
+ * @param standing how far the words stand from their own times, said after the word to
+ *   someone who is listening to the screen and not looking at it, each time it changes.
+ * @param enabled false once the words are as far this way as they go: the word goes
+ *   faint and does not take a press.
+ */
+@Composable
+private fun TimingStep(
+    text: String,
+    label: String,
+    standing: String,
+    enabled: Boolean,
+    alignment: Alignment,
+    onClick: () -> Unit,
+) {
+    val colors = MellowTheme.colors
+    Box(
+        modifier = Modifier
+            .pressable(onClick = onClick, onClickLabel = label, enabled = enabled, pressedScale = 0.94f)
+            .sizeIn(minWidth = StepWidth, minHeight = StepHeight)
+            .semantics { stateDescription = standing },
+        contentAlignment = alignment,
+    ) {
+        Text(
+            text = text,
+            style = MellowTheme.type.callout,
+            color = if (enabled) colors.inkMuted else colors.inkFaint,
+            maxLines = 1,
+        )
+    }
+}
+
+/** How far the words stand from their own times, in words: "On time", "0.3 s later", "1.2 s earlier". */
+private fun timingOf(offsetMs: Long): String {
+    if (offsetMs == 0L) return "On time"
+    val tenths = abs(offsetMs) / 100L
+    return "${tenths / 10L}.${tenths % 10L} s " + if (offsetMs > 0L) "later" else "earlier"
 }
 
 /** Words with no times: there to be read, at the reader's own pace. */
@@ -433,6 +553,13 @@ private fun Message(
 
 /** How far the words have to be pulled down past their top for the player to close. */
 private val PullToClose = 56.dp
+
+/** How far one press of Earlier or Later moves the words. */
+private const val NudgeMs = 100L
+
+/** The least room Earlier and Later take up under the finger. */
+private val StepWidth = 72.dp
+private val StepHeight = 48.dp
 
 /** How long after the user stops scrolling the list goes back to following the song. */
 private const val FollowAgainAfterMs = 4_000L

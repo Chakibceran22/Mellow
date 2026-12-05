@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.SystemClock
 import com.mellow.core.data.LyricsRepository
 import com.mellow.core.data.LyricsResult
+import com.mellow.core.data.LyricsTiming
 import com.mellow.core.data.NoLyrics
 import com.mellow.core.model.Lyrics
 import com.mellow.core.model.LyricsSource
@@ -45,6 +46,9 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
     private val context = context.applicationContext
     private val settings = this.context.getSharedPreferences("lyrics", Context.MODE_PRIVATE)
     private val store = LyricsStore(this.context)
+
+    /** How far each song's words have been moved, by the song's key. Only the songs that were moved are in it. */
+    private val timing = this.context.getSharedPreferences("lyrics-timing", Context.MODE_PRIVATE)
     private val beside = LyricsFileBeside(this.context)
     private val service = LrclibClient("Mellow/$appVersion ($ProjectPage)", settings)
 
@@ -145,6 +149,29 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
 
     /** What is being asked, as one name. The setting is part of it: "nothing, and not allowed to ask" is no answer once asking is allowed. */
     private fun question(track: Track, song: String): String = track.id + ":" + song + ":" + _online.value
+
+    override suspend fun timingOf(track: Track, lyrics: Lyrics): LyricsTiming = withContext(Dispatchers.IO) {
+        val song = LyricsKey.of(track)
+        // Which words these are. From the service, that is the record they came from: the
+        // same record given word times later is still the same timing, another record is not.
+        val basis = when (lyrics.source) {
+            LyricsSource.Online -> "online:" + (kept(song)?.record ?: 0L)
+            LyricsSource.FileBeside -> "beside"
+            LyricsSource.File -> "file"
+        }
+        // Kept as "how far@which words". A nudge made against other words than these is not theirs.
+        val saved = timing.getString(song, null).orEmpty()
+        val offset = if (saved.substringAfter('@', "") == basis) saved.substringBefore('@').toLongOrNull() ?: 0L else 0L
+        LyricsTiming(offset, basis)
+    }
+
+    override fun setTiming(track: Track, basis: String, offsetMs: Long) {
+        val song = LyricsKey.of(track)
+        // A song put back on time is taken out again, so that the list holds only what was moved.
+        val change = timing.edit()
+        if (offsetMs == 0L) change.remove(song) else change.putString(song, "$offsetMs@$basis")
+        change.apply()
+    }
 
     override suspend fun deleteDownloaded(): Int {
         last = null
