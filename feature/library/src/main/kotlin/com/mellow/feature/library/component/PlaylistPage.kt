@@ -22,15 +22,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.mellow.core.designsystem.component.CoverMosaic
 import com.mellow.core.designsystem.component.GlassIconButton
-import com.mellow.core.designsystem.component.Icon
 import com.mellow.core.designsystem.component.SelectionState
 import com.mellow.core.designsystem.component.pickedOrNull
 import com.mellow.core.designsystem.component.Text
@@ -38,8 +35,6 @@ import com.mellow.core.designsystem.component.TrackRow
 import com.mellow.core.designsystem.component.TrackRowSkeleton
 import com.mellow.core.designsystem.component.formatDuration
 import com.mellow.core.designsystem.component.pressable
-import com.mellow.core.designsystem.glass.GlassShape
-import com.mellow.core.designsystem.glass.GlassSurface
 import com.mellow.core.designsystem.icon.MellowIcons
 import com.mellow.core.designsystem.theme.MellowTheme
 import com.mellow.feature.library.OpenPlaylist
@@ -47,10 +42,6 @@ import com.mellow.feature.library.songs
 
 /**
  * One playlist, opened: its cover and name, the two controls that play it, and its songs.
- *
- * The controls work as a pair. Shuffle is a switch, not a command: it only says how the
- * playlist should be played. The round button does the playing, in order or shuffled
- * according to the switch.
  *
  * Songs are selected the same way as everywhere else, by pressing and holding one. The
  * cover is changed by tapping it; it is its own control, and has no button of its own.
@@ -143,7 +134,7 @@ internal fun PlaylistPage(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ShuffleSwitch(on = shuffle, onToggle = onShuffleToggle)
-                PlayButton(playing = open.playing, onClick = onPlay)
+                PlayButton(playing = open.playing, what = "playlist", onClick = onPlay)
             }
         }
 
@@ -181,54 +172,6 @@ internal fun PlaylistPage(
         if (!tracks.isNullOrEmpty() && open.moreTracks) {
             items(TailSkeletons, key = { "more-$it" }, contentType = { "track-skeleton" }) { TrackRowSkeleton(index = it) }
         }
-    }
-}
-
-/**
- * Shuffle, as a switch. Plain glass while off; it fills with green when on, so its state
- * can be read without reading the word.
- */
-@Composable
-private fun ShuffleSwitch(on: Boolean, onToggle: () -> Unit) {
-    val colors = MellowTheme.colors
-    val glass = MellowTheme.glass
-    GlassSurface(
-        modifier = Modifier
-            .height(LibraryDimens.ShuffleHeight)
-            .semantics { stateDescription = if (on) "On" else "Off" },
-        shape = GlassShape.Capsule,
-        style = if (on) glass.accent else glass.regular,
-        onClick = onToggle,
-        onClickLabel = if (on) "Turn shuffle off" else "Turn shuffle on",
-        role = Role.Switch,
-        pressScale = 1.05f,
-        contentColor = if (on) colors.onAccent else colors.ink,
-    ) {
-        Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(MellowIcons.Shuffle, contentDescription = null, size = 20.dp)
-            Spacer(Modifier.width(10.dp))
-            Text("Shuffle", style = MellowTheme.type.headline)
-        }
-    }
-}
-
-/** The one green disc on the page: plays the playlist, or pauses it when it is what is on. */
-@Composable
-private fun PlayButton(playing: Boolean, onClick: () -> Unit) {
-    GlassSurface(
-        modifier = Modifier.size(LibraryDimens.PlayButton),
-        shape = GlassShape.Capsule,
-        style = MellowTheme.glass.accent,
-        onClick = onClick,
-        role = Role.Button,
-        pressScale = 1.08f,
-        contentColor = MellowTheme.colors.onAccent,
-    ) {
-        Icon(
-            icon = if (playing) MellowIcons.Pause else MellowIcons.Play,
-            contentDescription = if (playing) "Pause" else "Play playlist",
-            size = 28.dp,
-        )
     }
 }
 

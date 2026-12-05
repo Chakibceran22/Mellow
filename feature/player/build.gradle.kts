@@ -30,6 +30,8 @@ dependencies {
     api(project(":core:designsystem"))
     implementation(project(":core:model"))
     implementation(project(":core:playback"))
+    // The words of the song that is on.
+    implementation(project(":core:data"))
 
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

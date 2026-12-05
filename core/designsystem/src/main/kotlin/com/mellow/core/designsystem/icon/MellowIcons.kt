@@ -18,6 +18,7 @@ import com.adamglin.phosphoricons.bold.FolderOpen
 import com.adamglin.phosphoricons.bold.Image
 import com.adamglin.phosphoricons.bold.ListPlus
 import com.adamglin.phosphoricons.bold.MagnifyingGlass
+import com.adamglin.phosphoricons.bold.MicrophoneStage
 import com.adamglin.phosphoricons.bold.MinusCircle
 import com.adamglin.phosphoricons.bold.PencilSimple
 import com.adamglin.phosphoricons.bold.Plus
@@ -28,6 +29,8 @@ import com.adamglin.phosphoricons.bold.RowsPlusBottom
 import com.adamglin.phosphoricons.bold.RowsPlusTop
 import com.adamglin.phosphoricons.bold.Shuffle
 import com.adamglin.phosphoricons.bold.Trash
+import com.adamglin.phosphoricons.bold.User
+import com.adamglin.phosphoricons.bold.VinylRecord as VinylRecordBold
 import com.adamglin.phosphoricons.bold.X
 import com.adamglin.phosphoricons.fill.GearSix
 import com.adamglin.phosphoricons.fill.House
@@ -97,6 +100,9 @@ object MellowIcons {
     /** What is lined up to play. */
     val Queue: ImageVector get() = PhosphorIcons.Bold.Queue
 
+    /** The words of the song. */
+    val Lyrics: ImageVector get() = PhosphorIcons.Bold.MicrophoneStage
+
     /** The rest of what can be done, kept in a sheet. */
     val More: ImageVector get() = PhosphorIcons.Bold.DotsThree
 
@@ -112,6 +118,12 @@ object MellowIcons {
     val Delete: ImageVector get() = PhosphorIcons.Bold.Trash
 
     val Rename: ImageVector get() = PhosphorIcons.Bold.PencilSimple
+
+    /** An album, as somewhere to go. */
+    val Album: ImageVector get() = PhosphorIcons.Bold.VinylRecordBold
+
+    /** An artist, as somewhere to go, and in place of a picture of one who has none. */
+    val Artist: ImageVector get() = PhosphorIcons.Bold.User
 
     /** A picture: changing a cover, or choosing one from the gallery. */
     val Picture: ImageVector get() = PhosphorIcons.Bold.Image

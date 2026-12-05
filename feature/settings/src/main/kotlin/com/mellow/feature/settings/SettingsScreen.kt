@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mellow.core.designsystem.component.Button
 import com.mellow.core.designsystem.component.ButtonKind
+import com.mellow.core.designsystem.component.GlassSwitch
 import com.mellow.core.designsystem.component.Icon
 import com.mellow.core.designsystem.component.Text
 import com.mellow.core.designsystem.glass.GlassShape
@@ -47,7 +49,7 @@ import com.mellow.core.playback.EqualizerState
 
 /**
  * The Settings tab: the things that are set up once and then left alone, kept off the
- * pages that are used every day. The look of the app first, then its sound, then the backup.
+ * pages that are used every day. The look of the app first, then its sound, then lyrics, then the backup.
  *
  * It says little. Each part is a heading, one line, and controls whose own words say what
  * they do.
@@ -113,6 +115,8 @@ fun SettingsScreen(
                 onImport = { chooseBackup.launch(arrayOf("*/*")) },
                 onAppearance = viewModel::chooseAppearance,
                 onOpenEqualizer = { onEqualizerOpen(true) },
+                onLyricsOnline = viewModel::setLyricsOnline,
+                onDeleteLyrics = viewModel::deleteDownloadedLyrics,
             )
         }
     }
@@ -126,6 +130,8 @@ private fun SettingsContent(
     onImport: () -> Unit,
     onAppearance: (Appearance) -> Unit,
     onOpenEqualizer: () -> Unit,
+    onLyricsOnline: (Boolean) -> Unit,
+    onDeleteLyrics: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spacing = MellowTheme.spacing
@@ -163,6 +169,40 @@ private fun SettingsContent(
                 Text("Sound", style = MellowTheme.type.title, modifier = Modifier.semantics { heading() })
                 Spacer(Modifier.height(spacing.md))
                 EqualizerRow(equalizer = state.equalizer, onClick = onOpenEqualizer)
+            }
+        }
+        item(key = "lyrics") {
+            Column(gutter.fillMaxWidth().padding(bottom = spacing.xl)) {
+                Text("Lyrics", style = MellowTheme.type.title, modifier = Modifier.semantics { heading() })
+                Spacer(Modifier.height(spacing.xs))
+                // Off until it is turned on, and what it sends is said before it is: this
+                // is the one thing in the app that goes out on the network.
+                Text(
+                    text = "When on, opening a song's lyrics sends its title, artist, album and length to lrclib.net.",
+                    style = MellowTheme.type.callout,
+                    color = colors.inkMuted,
+                    modifier = Modifier.widthIn(max = 360.dp),
+                )
+                Spacer(Modifier.height(spacing.sm))
+                Row(Modifier.fillMaxWidth().heightIn(min = RowHeight), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Find lyrics online", style = MellowTheme.type.headline, maxLines = 1, modifier = Modifier.weight(1f))
+                    GlassSwitch(on = state.lyricsOnline, onToggle = onLyricsOnline, label = "Find lyrics online")
+                }
+                Spacer(Modifier.height(spacing.sm))
+                Button(
+                    text = "Delete downloaded lyrics",
+                    onClick = onDeleteLyrics,
+                    kind = ButtonKind.Quiet,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val note = state.lyricsNote
+                if (note != null) {
+                    Spacer(Modifier.height(spacing.md))
+                    Text(
+                        text = note,
+                        modifier = Modifier.widthIn(max = 360.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
         }
         item(key = "backup") {

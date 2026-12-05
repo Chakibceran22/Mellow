@@ -24,6 +24,7 @@ import com.mellow.core.data.SongChanges
 import com.mellow.core.data.device.tags.Mp3Tag
 import com.mellow.core.data.local.Pictures
 import com.mellow.core.model.Album
+import com.mellow.core.model.Artist
 import com.mellow.core.model.Artwork
 import com.mellow.core.model.SearchResults
 import com.mellow.core.model.Track
@@ -140,6 +141,86 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
             offset = 0,
             limit = AlbumTrackCap,
         ).edited()
+    }
+
+    override suspend fun artists(offset: Int, limit: Int): List<Artist> = read(emptyList()) {
+        queryArtists(selection = null, args = null, offset = offset, limit = limit)
+    }
+
+    override suspend fun artist(id: String): Artist? = read(null) {
+        queryArtists(selection = "${MediaStore.Audio.Artists._ID} = ?", args = arrayOf(id), offset = 0, limit = 1).firstOrNull()
+    }
+
+    override suspend fun artistAlbums(artistId: String): List<Album> = read(emptyList()) {
+        // Worked out from the artist's own songs, not from what each album says of itself.
+        // An album carries one artist's name, so a song on somebody else's album (a
+        // compilation, a guest appearance) would otherwise belong to no album of theirs.
+        val albumIds = LinkedHashSet<Long>()
+        resolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Audio.Media.ALBUM_ID),
+            "$MusicOnly AND ${MediaStore.Audio.Media.ARTIST_ID} = ?",
+            arrayOf(artistId),
+            null,
+        )?.use { cursor -> while (cursor.moveToNext()) albumIds += cursor.getLong(0) }
+        albumIds.chunked(IdChunk)
+            .flatMap { chunk ->
+                queryAlbums(
+                    // Numbers only, read from the phone's own index a moment ago.
+                    selection = "${MediaStore.Audio.Albums._ID} IN (${chunk.joinToString(",")})",
+                    args = null,
+                    offset = 0,
+                    limit = chunk.size,
+                )
+            }
+            .sortedBy { it.title.lowercase() }
+    }
+
+    override suspend fun artistTracks(artistId: String): List<Track> = read(emptyList()) {
+        queryTracks(
+            selection = "$MusicOnly AND ${MediaStore.Audio.Media.ARTIST_ID} = ?",
+            args = arrayOf(artistId),
+            order = ArtistOrder,
+            offset = 0,
+            limit = ArtistTrackCap,
+        ).edited()
+    }
+
+    override suspend fun artistIdOfTrack(trackId: String): String? = read(null) {
+        artistIdWhere("${MediaStore.Audio.Media._ID} = ?", trackId)
+    }
+
+    override suspend fun artistIdOfAlbum(albumId: String): String? = read(null) {
+        // An album is shown under one artist's name, and that is the artist its name has
+        // to lead to. On an album shared between several, the first song may be another's.
+        val named = queryAlbums(selection = "${MediaStore.Audio.Albums._ID} = ?", args = arrayOf(albumId), offset = 0, limit = 1)
+            .firstOrNull()?.artist
+        artistIdWhere("$MusicOnly AND ${MediaStore.Audio.Media.ALBUM_ID} = ?", albumId, preferring = named)
+    }
+
+    /**
+     * The artist of a track that [selection] finds for [value]: the one called
+     * [preferring] if any of them is, otherwise whoever comes first.
+     */
+    private fun artistIdWhere(selection: String, value: String, preferring: String? = null): String? = try {
+        resolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Audio.Media.ARTIST_ID, MediaStore.Audio.Media.ARTIST),
+            selection,
+            arrayOf(value),
+            null,
+        )?.use { cursor ->
+            var first: String? = null
+            var match: String? = null
+            while (match == null && cursor.moveToNext()) {
+                val id = cursor.getLong(0).toString()
+                if (first == null) first = id
+                if (preferring != null && cursor.getString(1).named("Unknown artist") == preferring) match = id
+            }
+            match ?: first
+        }
+    } catch (_: RuntimeException) {
+        null
     }
 
     override suspend fun tracksById(ids: Collection<String>): List<Track> = read(emptyList()) { filedById(ids).edited() }
@@ -563,6 +644,70 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
             }
         }
 
+    private fun queryArtists(selection: String?, args: Array<String>?, offset: Int, limit: Int): List<Artist> {
+        class Row(val id: Long, val name: String?, val albums: Int, val tracks: Int)
+
+        val rows = query(
+            MediaStore.Audio.Artists.EXTERNAL_CONTENT_URI,
+            ArtistColumns,
+            selection,
+            args,
+            "${MediaStore.Audio.Artists.ARTIST} COLLATE NOCASE ASC",
+            offset,
+            limit,
+        ) { cursor ->
+            val id = cursor.getColumnIndexOrThrow(MediaStore.Audio.Artists._ID)
+            val name = cursor.getColumnIndexOrThrow(MediaStore.Audio.Artists.ARTIST)
+            val albums = cursor.getColumnIndexOrThrow(MediaStore.Audio.Artists.NUMBER_OF_ALBUMS)
+            val tracks = cursor.getColumnIndexOrThrow(MediaStore.Audio.Artists.NUMBER_OF_TRACKS)
+            buildList(cursor.count) {
+                while (cursor.moveToNext()) {
+                    add(Row(cursor.getLong(id), cursor.getString(name), cursor.getInt(albums), cursor.getInt(tracks)))
+                }
+            }
+        }
+        if (rows.isEmpty()) return emptyList()
+        val covers = albumOfEach(rows.map { it.id })
+        return rows.map { row ->
+            Artist(
+                id = row.id.toString(),
+                name = row.name.named("Unknown artist"),
+                albumCount = row.albums,
+                trackCount = row.tracks,
+                artwork = covers[row.id]?.let(::albumArt),
+            )
+        }
+    }
+
+    /**
+     * One album of each of these artists, to borrow a cover from: the first by title that
+     * a song of theirs is on, so that an artist keeps the same picture from one reading
+     * to the next.
+     */
+    private fun albumOfEach(artistIds: List<Long>): Map<Long, Long> {
+        val albums = HashMap<Long, Long>()
+        try {
+            for (chunk in artistIds.chunked(IdChunk)) {
+                resolver.query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Audio.Media.ARTIST_ID, MediaStore.Audio.Media.ALBUM_ID),
+                    // Numbers only, read from the phone's own index a moment ago.
+                    "$MusicOnly AND ${MediaStore.Audio.Media.ARTIST_ID} IN (${chunk.joinToString(",")})",
+                    null,
+                    "${MediaStore.Audio.Media.ALBUM} COLLATE NOCASE ASC",
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val artistId = cursor.getLong(0)
+                        if (artistId !in albums) albums[artistId] = cursor.getLong(1)
+                    }
+                }
+            }
+        } catch (_: RuntimeException) {
+            // The phone's index would not answer. The artists are listed without pictures.
+        }
+        return albums
+    }
+
     /**
      * One page of a query. Android 11 and later take the window as arguments; before
      * that the only way to ask for one was to append it to the sort order.
@@ -638,6 +783,13 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
             DurationColumn,
             MediaStore.Audio.Media.DATE_MODIFIED,
         )
+        val ArtistColumns = arrayOf(
+            MediaStore.Audio.Artists._ID,
+            MediaStore.Audio.Artists.ARTIST,
+            MediaStore.Audio.Artists.NUMBER_OF_ALBUMS,
+            MediaStore.Audio.Artists.NUMBER_OF_TRACKS,
+        )
+
         val AlbumColumns = arrayOf(
             MediaStore.Audio.Albums._ID,
             MediaStore.Audio.Albums.ALBUM,
@@ -664,6 +816,16 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
         const val KeptInMellow = "kept-in-mellow"
 
         const val AlbumTrackCap = 500
+
+        /**
+         * An artist's songs: by album, then in the order each album plays. The album's own
+         * number comes after its name, so that two albums of one name stay apart.
+         */
+        const val ArtistOrder = "${MediaStore.Audio.Media.ALBUM} COLLATE NOCASE ASC, ${MediaStore.Audio.Media.ALBUM_ID} ASC, " +
+            "${MediaStore.Audio.Media.TRACK} ASC, ${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+
+        /** More than any one artist has; a ceiling, so that a mislabelled library cannot be read whole by accident. */
+        const val ArtistTrackCap = 2_000
         const val IdChunk = 400
         const val SameTitleCap = 40
         const val RescanPatienceMs = 8_000L

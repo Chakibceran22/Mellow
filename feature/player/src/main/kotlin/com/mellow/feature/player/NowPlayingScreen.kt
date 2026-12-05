@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -25,12 +28,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mellow.core.designsystem.component.CoverArt
 import com.mellow.core.designsystem.component.GlassIconButton
+import com.mellow.core.designsystem.component.Icon
 import com.mellow.core.designsystem.component.Scrubber
 import com.mellow.core.designsystem.component.Text
 import com.mellow.core.designsystem.glass.GlassScene
@@ -43,6 +50,7 @@ import com.mellow.core.designsystem.theme.MellowMotion
 import com.mellow.core.designsystem.theme.MellowTheme
 import com.mellow.core.designsystem.theme.tabular
 import com.mellow.core.model.Track
+import com.mellow.feature.player.component.LyricsPane
 import com.mellow.feature.player.component.Spectrum
 import com.mellow.feature.player.component.TrackSwipe
 import com.mellow.feature.player.component.TrackSwipeState
@@ -59,6 +67,11 @@ import java.util.Locale
  * right for the one before. Between it and the controls the sound is drawn as it plays.
  * A button at the top opens the sheet of what is coming up, where the user's own queue is
  * arranged.
+ *
+ * A button beside the song's name turns its cover into its words and back. It sits there
+ * and not at the top because the top is taken: two buttons on one side would leave the
+ * name of what is playing no room in the middle. Everything else stays where it is, so
+ * the controls are under the thumb whichever of the two is showing.
  *
  * It is meant to stay composed while a track is loaded, parked off screen, so that opening
  * it is a slide and not a build.
@@ -77,6 +90,12 @@ fun NowPlayingScreen(
     // The sheet belongs to the open player. Put away, the player takes the sheet with it.
     LaunchedEffect(visible) {
         if (!visible) viewModel.hideUpNext()
+    }
+    // Words are only looked for while someone can be reading them: the player open, and
+    // the app in front. With the phone in a pocket the songs go by unasked about.
+    LifecycleStartEffect(visible) {
+        viewModel.onPlayerShown(visible)
+        onStopOrDispose { viewModel.onPlayerShown(false) }
     }
 
     // The whole player is the backdrop of one more scene, so that the sheet of what is
@@ -103,9 +122,17 @@ fun NowPlayingScreen(
 @Composable
 private fun Player(viewModel: PlayerViewModel, visible: Boolean, queued: Int, from: String?, onCollapse: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val positionMs by produceState(initialValue = 0L, visible, viewModel) {
+    val position = produceState(initialValue = 0L, visible, viewModel) {
         if (visible) viewModel.position.collect { value = it }
     }
+    val positionMs by position
+
+    // How far the cover has given way to the words: 0 the cover, 1 the words. Read where
+    // the two are drawn, so the change between them builds nothing.
+    val lyricsOpen = viewModel.lyricsOpen
+    val towardLyrics = animateFloatAsState(if (lyricsOpen) 1f else 0f, MellowMotion.glide(), label = "lyrics")
+    // The words are only there at all while they can be seen.
+    val lyricsOnScreen by remember(towardLyrics) { derivedStateOf { towardLyrics.value > 0.01f } }
 
     GlassScene(
         modifier = Modifier.fillMaxSize(),
@@ -134,8 +161,25 @@ private fun Player(viewModel: PlayerViewModel, visible: Boolean, queued: Int, fr
                 onPrevious = viewModel::previousTrack,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) { shown ->
-                Artwork(shown, state.isPlaying, Modifier.weight(1f).fillMaxWidth())
-                Titles(shown)
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Artwork(shown, state.isPlaying, towardLyrics, Modifier.fillMaxSize())
+                    if (lyricsOpen || lyricsOnScreen) {
+                        val lyrics = viewModel.lyricsViewOf(track.id)
+                        LyricsPane(
+                            view = lyrics,
+                            position = position,
+                            awake = visible && lyricsOpen && state.isPlaying && lyrics is LyricsView.Showing,
+                            onSeek = viewModel::seekTo,
+                            onPullDown = onCollapse,
+                            onAllowOnline = viewModel::allowLyricsOnline,
+                            onLookAgain = viewModel::lookAgainForLyrics,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = towardLyrics.value.coerceIn(0f, 1f) },
+                        )
+                    }
+                }
+                Titles(shown, lyricsOpen, onToggleLyrics = viewModel::toggleLyrics)
             }
             Spacer(Modifier.height(SpectrumGap))
             Spectrum(
@@ -210,9 +254,14 @@ private fun TopBar(from: String, queued: Int, onCollapse: () -> Unit, onShowUpNe
     }
 }
 
-/** The cover fills what space there is and settles back a little while paused. */
+/**
+ * The cover fills what space there is and settles back a little while paused.
+ *
+ * @param towardLyrics how far it has given way to the song's words, 0 to 1. It fades and
+ *   draws back as they come up.
+ */
 @Composable
-private fun Artwork(track: Track, isPlaying: Boolean, modifier: Modifier = Modifier) {
+private fun Artwork(track: Track, isPlaying: Boolean, towardLyrics: State<Float>, modifier: Modifier = Modifier) {
     val radii = MellowTheme.radii
     val scale by animateFloatAsState(if (isPlaying) 1f else 0.84f, MellowMotion.ease(), label = "artwork")
     val shape = remember(radii) { ContinuousCornerShape(radii.panel) }
@@ -223,8 +272,10 @@ private fun Artwork(track: Track, isPlaying: Boolean, modifier: Modifier = Modif
             modifier = Modifier
                 .aspectRatio(1f)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    val away = towardLyrics.value.coerceIn(0f, 1f)
+                    alpha = 1f - away
+                    scaleX = scale * (1f - 0.08f * away)
+                    scaleY = scale * (1f - 0.08f * away)
                 },
             shape = shape,
             elevation = 30.dp,
@@ -233,11 +284,40 @@ private fun Artwork(track: Track, isPlaying: Boolean, modifier: Modifier = Modif
     }
 }
 
+/** The song's name and whose it is, and beside them the button that shows its words. */
 @Composable
-private fun Titles(track: Track) {
-    Column(Modifier.fillMaxWidth()) {
-        Text(track.title, style = MellowTheme.type.title, maxLines = 1, modifier = Modifier.semantics { heading() })
-        Text(track.artist, style = MellowTheme.type.body, color = MellowTheme.colors.inkMuted, maxLines = 1)
+private fun Titles(track: Track, lyricsOpen: Boolean, onToggleLyrics: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(track.title, style = MellowTheme.type.title, maxLines = 1, modifier = Modifier.semantics { heading() })
+            Text(track.artist, style = MellowTheme.type.body, color = MellowTheme.colors.inkMuted, maxLines = 1)
+        }
+        Spacer(Modifier.width(12.dp))
+        LyricsButton(on = lyricsOpen, onClick = onToggleLyrics)
+    }
+}
+
+/**
+ * Turns the cover into the song's words and back. Plain glass while the cover shows; it
+ * fills with green while the words do, as every switch in the app does when it is on.
+ */
+@Composable
+private fun LyricsButton(on: Boolean, onClick: () -> Unit) {
+    val colors = MellowTheme.colors
+    val glass = MellowTheme.glass
+    GlassSurface(
+        modifier = Modifier
+            .size(46.dp)
+            .semantics { stateDescription = if (on) "On" else "Off" },
+        shape = GlassShape.Capsule,
+        style = if (on) glass.accent else glass.regular,
+        onClick = onClick,
+        onClickLabel = if (on) "Show the cover" else "Show the lyrics",
+        role = Role.Switch,
+        pressScale = 1.08f,
+        contentColor = if (on) colors.onAccent else colors.ink,
+    ) {
+        Icon(MellowIcons.Lyrics, contentDescription = "Lyrics", size = 20.dp)
     }
 }
 

@@ -73,9 +73,16 @@ import com.mellow.feature.library.component.LibraryDimens
  *
  * @param onDeleteFromPhone the user chose to delete these songs' files. Android has to be
  *   asked about that by an activity, so it is the shell's to do.
+ * @param onGoToAlbum the user asked to see the album this song is from. Getting there may
+ *   mean changing tab, which is the shell's to do. [onGoToArtist] likewise.
  */
 @Composable
-fun BoxScope.LibrarySheets(viewModel: LibraryViewModel, onDeleteFromPhone: (Set<String>) -> Unit = {}) {
+fun BoxScope.LibrarySheets(
+    viewModel: LibraryViewModel,
+    onDeleteFromPhone: (Set<String>) -> Unit = {},
+    onGoToAlbum: (trackId: String) -> Unit = {},
+    onGoToArtist: (trackId: String) -> Unit = {},
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sheet = viewModel.sheet
 
@@ -142,6 +149,14 @@ fun BoxScope.LibrarySheets(viewModel: LibraryViewModel, onDeleteFromPhone: (Set<
                 count = shown.trackIds.size,
                 inPlaylist = shown.inPlaylist,
                 canDelete = viewModel.canDeleteFiles,
+                onGoToAlbum = {
+                    viewModel.dismissSheet()
+                    shown.trackIds.firstOrNull()?.let(onGoToAlbum)
+                },
+                onGoToArtist = {
+                    viewModel.dismissSheet()
+                    shown.trackIds.firstOrNull()?.let(onGoToArtist)
+                },
                 onEdit = { viewModel.askToEdit(shown.trackIds) },
                 onRemove = { viewModel.removeFromOpen(shown.trackIds) },
                 onDelete = {
@@ -631,15 +646,18 @@ private fun ChooseCover(
 }
 
 /**
- * The things to do with the selected songs that change the songs themselves. They are
- * kept off the bar, one to a row here, each with a line saying what it will do: these are
- * not for doing by a slip of the thumb.
+ * The rest of what can be done with the selected songs. First, for one song, where it can
+ * lead: its album and its artist. Then the things that change the songs themselves, which
+ * are kept off the bar, one to a row here, each with a line saying what it will do: these
+ * are not for doing by a slip of the thumb.
  */
 @Composable
 private fun MoreActions(
     count: Int,
     inPlaylist: Boolean,
     canDelete: Boolean,
+    onGoToAlbum: () -> Unit,
+    onGoToArtist: () -> Unit,
     onEdit: () -> Unit,
     onRemove: () -> Unit,
     onDelete: () -> Unit,
@@ -647,6 +665,21 @@ private fun MoreActions(
     val one = count == 1
     SheetTitle(if (one) "This song" else "These $count songs")
     Spacer(Modifier.height(10.dp))
+    // Several songs have several albums and artists between them, and no one place to go.
+    if (one) {
+        SheetRow(
+            onClick = onGoToAlbum,
+            leading = { IconTile(MellowIcons.Album) },
+            title = "Go to album",
+            subtitle = "Every song on the album it is from",
+        )
+        SheetRow(
+            onClick = onGoToArtist,
+            leading = { IconTile(MellowIcons.Artist) },
+            title = "Go to artist",
+            subtitle = "Everything else by the same artist",
+        )
+    }
     SheetRow(
         onClick = onEdit,
         leading = { IconTile(MellowIcons.Rename) },

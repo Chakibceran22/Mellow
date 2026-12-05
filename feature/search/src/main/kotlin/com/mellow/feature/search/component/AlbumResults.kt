@@ -23,14 +23,14 @@ import com.mellow.core.model.Album
  * everywhere in the app, so the two kinds of result can be told apart before a word is
  * read. The row bleeds past the screen edge so it reads as scrollable.
  *
+ * A tap opens the album's page, where it can be played and its songs seen.
+ *
  * @param currentAlbumId the album the loaded track belongs to; it takes the accent colour.
- * @param playing whether sound is coming out right now.
  */
 @Composable
 internal fun AlbumResults(
     albums: List<Album>,
     currentAlbumId: String?,
-    playing: Boolean,
     onAlbumClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -48,7 +48,7 @@ internal fun AlbumResults(
                     .width(SearchDimens.AlbumCover)
                     .pressable(
                         onClick = { onAlbumClick(album.id) },
-                        onClickLabel = if (current && playing) "Pause ${album.title}" else "Play ${album.title}",
+                        onClickLabel = "Open ${album.title}",
                     ),
             ) {
                 CoverArt(album.artwork.uri, Modifier.size(SearchDimens.AlbumCover), elevation = 8.dp)

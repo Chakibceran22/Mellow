@@ -1,0 +1,143 @@
+package com.mellow.core.data.lyrics
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.InflaterInputStream
+
+/**
+ * What Mellow keeps of the words it has fetched online, so that a song is asked about
+ * once and its words are there afterwards with no connection.
+ *
+ * Only what came from online is kept. Words inside a song's file, or in a file beside it,
+ * are read where they are each time: the file is the truth, and a copy here would only be
+ * a second thing to go stale.
+ *
+ * It is kept small. One text for each song, the timed one if there is one, since the
+ * plain words can be had from it by leaving the times off; and that text packed, which
+ * takes words to about a third of their size. A look that found nothing is kept as well,
+ * as a date and nothing more, so the same song is not asked about every time it plays.
+ *
+ * A song is known here by what it is (see [LyricsKey]), not by the number the phone gives
+ * it, which changes when the phone looks through its music again.
+ *
+ * Every function touches storage: call them off the main thread.
+ */
+internal class LyricsStore(context: Context) {
+
+    /**
+     * One song's row.
+     *
+     * @property words the lyrics text as it was fetched. Null unless [kind] is [Words].
+     * @property savedAt when it was saved, in milliseconds since 1970.
+     */
+    class Saved(val kind: Int, val words: String?, val savedAt: Long)
+
+    private val database = LyricsDatabase(context.applicationContext)
+
+    /** True once misses too old to matter have been cleared out, which is done the first time anything is read. */
+    private var pruned = false
+
+    fun get(song: String): Saved? {
+        val db = database.readableDatabase
+        if (!pruned) {
+            pruned = true
+            database.writableDatabase.delete(Table, "kind = $Miss AND saved_at < ?", arrayOf((now() - MissKeptMs).toString()))
+        }
+        return db.rawQuery("SELECT kind, words, saved_at FROM $Table WHERE song = ?", arrayOf(song)).use { row ->
+            if (!row.moveToFirst()) return null
+            val packed = if (row.isNull(1)) null else row.getBlob(1)
+            Saved(kind = row.getInt(0), words = packed?.let(::unpack), savedAt = row.getLong(2))
+        }
+    }
+
+    /** Keeps the words fetched for a song, in place of whatever was kept for it before. */
+    fun putWords(song: String, words: String) = put(song, Words, pack(words))
+
+    /** Keeps the fact that a song has no words. */
+    fun putInstrumental(song: String) = put(song, Instrumental, null)
+
+    /** Keeps the fact that nothing was found for a song today. */
+    fun putMiss(song: String) = put(song, Miss, null)
+
+    fun forget(song: String) {
+        database.writableDatabase.delete(Table, "song = ?", arrayOf(song))
+    }
+
+    /**
+     * Deletes everything.
+     *
+     * @return how many songs had words, or the fact that they have none, kept here.
+     */
+    fun clear(): Int {
+        val db = database.writableDatabase
+        val songs = db.rawQuery("SELECT COUNT(*) FROM $Table WHERE kind != $Miss", null).use { row ->
+            if (row.moveToFirst()) row.getInt(0) else 0
+        }
+        db.delete(Table, null, null)
+        return songs
+    }
+
+    private fun put(song: String, kind: Int, words: ByteArray?) {
+        database.writableDatabase.insertWithOnConflict(
+            Table,
+            null,
+            ContentValues().apply {
+                put("song", song)
+                put("kind", kind)
+                put("words", words)
+                put("saved_at", now())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    private fun now(): Long = System.currentTimeMillis()
+
+    private fun pack(words: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        DeflaterOutputStream(out).use { it.write(words.toByteArray(Charsets.UTF_8)) }
+        return out.toByteArray()
+    }
+
+    private fun unpack(packed: ByteArray): String? = try {
+        InflaterInputStream(ByteArrayInputStream(packed)).use { it.readBytes() }.toString(Charsets.UTF_8)
+    } catch (_: Exception) {
+        // A row that cannot be read back is as good as no row. The song will be asked about again.
+        null
+    }
+
+    private class LyricsDatabase(context: Context) : SQLiteOpenHelper(context, "lyrics.db", null, 1) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE $Table (" +
+                    "song TEXT PRIMARY KEY NOT NULL, " +
+                    "kind INTEGER NOT NULL, " +
+                    "words BLOB, " +
+                    "saved_at INTEGER NOT NULL)",
+            )
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    }
+
+    companion object {
+        /** Nothing was found for the song when it was last asked about. */
+        const val Miss = 0
+
+        /** The song's words are kept. */
+        const val Words = 1
+
+        /** The song is known to have no words. */
+        const val Instrumental = 2
+
+        private const val Table = "lyrics"
+
+        /** A miss older than this says nothing any more: words may have been added since. */
+        private const val MissKeptMs = 30L * 24 * 60 * 60 * 1000
+    }
+}

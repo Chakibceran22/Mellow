@@ -34,6 +34,8 @@ object QueueSource {
 
     fun album(albumId: String) = "album:$albumId"
 
+    fun artist(artistId: String) = "artist:$artistId"
+
     fun playlist(playlistId: String) = "playlist:$playlistId"
 
     /** Nothing was playing and the user queued some songs: the queue is all there is. */

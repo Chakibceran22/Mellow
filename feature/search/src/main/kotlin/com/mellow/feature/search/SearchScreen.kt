@@ -43,12 +43,15 @@ import com.mellow.feature.search.component.SearchSkeleton
  *   starts it; while it is on, tapping a song picks or drops it instead of playing it.
  * @param contentPadding room to leave above and below. The top already allows for the
  *   status bar and the search bar; the bottom for the floating bars.
+ * @param onOpenAlbum an album that was found was tapped. Its page is in the Library, so
+ *   getting there is the shell's to do.
  */
 @Composable
 fun SearchScreen(
     viewModel: SearchViewModel,
     selection: SelectionState,
     contentPadding: PaddingValues,
+    onOpenAlbum: (albumId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -72,7 +75,7 @@ fun SearchScreen(
         listState = listState,
         contentPadding = contentPadding,
         onTrackClick = viewModel::onTrackClick,
-        onAlbumClick = viewModel::onAlbumClick,
+        onAlbumClick = onOpenAlbum,
         modifier = modifier,
     )
 }
@@ -135,7 +138,6 @@ private fun SearchContent(
                             AlbumResults(
                                 albums = state.albums,
                                 currentAlbumId = state.currentAlbumId,
-                                playing = state.isPlaying,
                                 onAlbumClick = onAlbumClick,
                             )
                         }

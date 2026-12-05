@@ -3,9 +3,11 @@ package com.mellow.app
 import android.content.Context
 import com.mellow.core.data.AppearanceRepository
 import com.mellow.core.data.LibraryRepository
+import com.mellow.core.data.LyricsRepository
 import com.mellow.core.data.PlaylistRepository
 import com.mellow.core.data.device.DeviceLibraryRepository
 import com.mellow.core.data.local.LocalAppearanceRepository
+import com.mellow.core.data.lyrics.LocalLyricsRepository
 import com.mellow.core.data.playlist.LocalPlaylistRepository
 import com.mellow.core.playback.DeviceEqualizer
 import com.mellow.core.playback.EqualizerController
@@ -41,4 +43,14 @@ class AppContainer(context: Context) {
 
     /** Whether the app is light, dark, or follows the phone. */
     val appearance: AppearanceRepository = LocalAppearanceRepository(context)
+
+    /** The words of the songs: from their files, and from online when the user allows it. */
+    val lyrics: LyricsRepository = LocalLyricsRepository(context, versionOf(context))
+
+    /** The app's version as its release names it, or "0" if the phone will not say. */
+    private fun versionOf(context: Context): String = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
+    } catch (_: Exception) {
+        "0"
+    }
 }

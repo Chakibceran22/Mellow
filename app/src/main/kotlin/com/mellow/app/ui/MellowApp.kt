@@ -72,6 +72,7 @@ import com.mellow.core.designsystem.theme.MellowMotion
 import com.mellow.core.designsystem.theme.MellowTheme
 import com.mellow.feature.home.HomeScreen
 import com.mellow.feature.home.HomeViewModel
+import com.mellow.feature.library.BrowseViewModel
 import com.mellow.feature.library.LibraryScreen
 import com.mellow.feature.library.LibrarySheets
 import com.mellow.feature.library.LibraryViewModel
@@ -116,13 +117,21 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     val homeViewModel: HomeViewModel = viewModel(factory = HomeViewModel.factory(container.library, container.playlists, container.playback))
     val libraryViewModel: LibraryViewModel =
         viewModel(factory = LibraryViewModel.factory(container.library, container.playlists, container.playback))
+    val browseViewModel: BrowseViewModel = viewModel(factory = BrowseViewModel.factory(container.library, container.playback))
     val searchViewModel: SearchViewModel = viewModel(factory = SearchViewModel.factory(container.library, container.playback))
     val settingsViewModel: SettingsViewModel = viewModel(
-        factory = SettingsViewModel.factory(container.library, container.playlists, container.appearance, container.equalizer),
+        factory = SettingsViewModel.factory(
+            container.library,
+            container.playlists,
+            container.appearance,
+            container.equalizer,
+            container.lyrics,
+        ),
     )
-    val playerViewModel: PlayerViewModel = viewModel(factory = PlayerViewModel.factory(container.playback))
+    val playerViewModel: PlayerViewModel = viewModel(factory = PlayerViewModel.factory(container.playback, container.lyrics))
     val player by playerViewModel.uiState.collectAsStateWithLifecycle()
     val library by libraryViewModel.uiState.collectAsStateWithLifecycle()
+    val browsing by browseViewModel.uiState.collectAsStateWithLifecycle()
     val hasTrack = player.track != null
 
     // Feed the light: how loud the music is, and what colour its cover is.
@@ -171,6 +180,16 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
             if (event.selectionUsed) selection.clear()
             toast = event.message
         }
+    }
+    LaunchedEffect(browseViewModel) {
+        browseViewModel.messages.collect { toast = it }
+    }
+
+    // An album or an artist can be asked for from any page: a song picked on Home, an
+    // album found in Search. Their pages are in the Library, so that is where the app goes
+    // once there is a page to show.
+    fun goToLibrary() {
+        scope.launch { pager.animateScrollToPage(Tab.Library.ordinal, animationSpec = MellowMotion.glide()) }
     }
 
     // Deleting files. Android asks the user itself; the ids are held until it answers,
@@ -237,7 +256,7 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     // about the others.
     BackHandler(
         enabled = libraryViewModel.sheet != null || sheetOpen || selection.active ||
-            (onLibraryPage && library.open != null) || (onSettingsPage && equalizerOpen),
+            (onLibraryPage && (library.open != null || browsing.trail.isNotEmpty())) || (onSettingsPage && equalizerOpen),
     ) {
         when {
             libraryViewModel.sheet != null -> libraryViewModel.dismissSheet()
@@ -246,6 +265,8 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
             sheetOpen -> moveSheet(0f)
             selection.active -> selection.clear()
             onSettingsPage && equalizerOpen -> equalizerOpen = false
+            // An album or an artist lies over whatever else the Library has open, so it goes first.
+            browsing.trail.isNotEmpty() -> browseViewModel.back()
             else -> libraryViewModel.closePlaylist()
         }
     }
@@ -301,8 +322,20 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
                         GlassActivity(onScreen) {
                             when (Tab.entries[page]) {
                                 Tab.Home -> HomeScreen(homeViewModel, selection, pagePadding)
-                                Tab.Library -> LibraryScreen(libraryViewModel, selection, pagePadding)
-                                Tab.Search -> SearchScreen(searchViewModel, selection, searchPadding)
+                                Tab.Library -> LibraryScreen(libraryViewModel, browseViewModel, selection, pagePadding)
+                                Tab.Search -> SearchScreen(
+                                    viewModel = searchViewModel,
+                                    selection = selection,
+                                    contentPadding = searchPadding,
+                                    // Not while songs are being picked: a brush against a
+                                    // cover would throw the picking away.
+                                    onOpenAlbum = { albumId ->
+                                        if (!selection.active) {
+                                            browseViewModel.openAlbum(albumId)
+                                            goToLibrary()
+                                        }
+                                    },
+                                )
                                 Tab.Settings -> SettingsScreen(
                                     viewModel = settingsViewModel,
                                     contentPadding = pagePadding,
@@ -401,7 +434,8 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
                     // changes the songs themselves a tap further, in a sheet that says
                     // what each thing does.
                     actions = buildList {
-                        val inPlaylist = onLibraryPage && library.open != null
+                        // A playlist with an album or an artist open over it is not what is showing.
+                        val inPlaylist = onLibraryPage && library.open != null && browsing.trail.isEmpty()
                         add(
                             BarAction(
                                 icon = MellowIcons.PlayNext,
@@ -426,8 +460,11 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
                             ),
                         )
                         // Editing is always possible. If it is the only other thing here,
-                        // a sheet for it alone would be a tap for nothing.
-                        if (inPlaylist || libraryViewModel.canDeleteFiles) {
+                        // a sheet for it alone would be a tap for nothing. One song always
+                        // has more: the way to its album and its artist.
+                        // By the count that is kept while the bar slides away, not the
+                        // live one, which is already nothing by then.
+                        if (inPlaylist || libraryViewModel.canDeleteFiles || lastCount.value == 1) {
                             add(
                                 BarAction(
                                     icon = MellowIcons.More,
@@ -465,7 +502,19 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
             )
 
             // Last, so a sheet covers everything else that floats.
-            LibrarySheets(libraryViewModel, onDeleteFromPhone = ::deleteFiles)
+            LibrarySheets(
+                viewModel = libraryViewModel,
+                onDeleteFromPhone = ::deleteFiles,
+                // The picking has done its work either way; the tab changes only if the song led somewhere.
+                onGoToAlbum = { trackId ->
+                    selection.clear()
+                    browseViewModel.openAlbumOf(trackId, onOpened = ::goToLibrary)
+                },
+                onGoToArtist = { trackId ->
+                    selection.clear()
+                    browseViewModel.openArtistOf(trackId, onOpened = ::goToLibrary)
+                },
+            )
         }
 
         // Built as soon as there is a track and parked below the screen, so opening it

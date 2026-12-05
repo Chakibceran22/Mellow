@@ -12,9 +12,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.mellow.core.data.LibraryRepository
 import com.mellow.core.model.SearchResults
 import com.mellow.core.playback.PlaybackController
-import com.mellow.core.playback.QueueSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -22,7 +20,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
-import kotlinx.coroutines.launch
 
 class SearchViewModel(
     private val library: LibraryRepository,
@@ -41,8 +38,6 @@ class SearchViewModel(
 
     /** The answer on screen, if any. Outlives a restart of [steps], so coming back to the app does not blank the page. */
     private var shown: Step.Answer? = null
-
-    private var albumJob: Job? = null
 
     /**
      * Each change to the text, to the library or to the permission starts this over, and
@@ -118,22 +113,6 @@ class SearchViewModel(
         val tracks = (uiState.value as? SearchUiState.Results)?.tracks ?: return
         val index = tracks.indexOfFirst { it.id == trackId }
         if (index >= 0) playback.play(tracks, index, sourceLabel = "what you searched for")
-    }
-
-    /** Same rule for albums: toggle if one of its tracks is on, otherwise play it from the top. */
-    fun onAlbumClick(albumId: String) {
-        val source = QueueSource.album(albumId)
-        if (playback.state.value.track != null && playback.state.value.source == source) {
-            playback.togglePlayPause()
-            return
-        }
-        // Its tracks are read only now that they are wanted. If another album is tapped
-        // before they arrive, the later tap wins.
-        albumJob?.cancel()
-        albumJob = viewModelScope.launch {
-            val tracks = library.albumTracks(albumId)
-            if (tracks.isNotEmpty()) playback.play(tracks, source = source, sourceLabel = tracks.first().album)
-        }
     }
 
     companion object {

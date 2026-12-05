@@ -9,6 +9,7 @@ import com.mellow.core.data.AppearanceRepository
 import com.mellow.core.data.ExportOutcome
 import com.mellow.core.data.ImportOutcome
 import com.mellow.core.data.LibraryRepository
+import com.mellow.core.data.LyricsRepository
 import com.mellow.core.data.PlaylistRepository
 import com.mellow.core.model.Appearance
 import com.mellow.core.playback.EqualizerController
@@ -25,11 +26,13 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /**
- * Settings has three jobs. One is the app's look: light, dark, or whichever the phone is
- * in. One is the sound: the equalizer. The last is keeping what lives only inside the app
- * safe across a reinstall. That is the playlists and whatever the user has edited about
- * their songs. Removing the app removes them; a backup file, saved wherever the user
- * likes, brings them back.
+ * Settings has four jobs. One is the app's look: light, dark, or whichever the phone is
+ * in. One is the sound: the equalizer. One is whether songs' words may be looked up
+ * online, which is the only thing in the app that leaves the phone and so is the user's
+ * to switch on. The last is keeping what lives only inside the app safe across a
+ * reinstall. That is the playlists and whatever the user has edited about their songs.
+ * Removing the app removes them; a backup file, saved wherever the user likes, brings
+ * them back.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModel(
@@ -37,6 +40,7 @@ class SettingsViewModel(
     private val playlists: PlaylistRepository,
     private val appearance: AppearanceRepository,
     private val equalizer: EqualizerController,
+    private val lyrics: LyricsRepository,
 ) : ViewModel() {
 
     private val progress = MutableStateFlow(Progress())
@@ -45,10 +49,12 @@ class SettingsViewModel(
     private val contents = combine(playlists.revision, library.revision) { _, _ -> }.mapLatest { playlists.backupContents() }
 
     val uiState: StateFlow<SettingsUiState> =
-        combine(contents, progress, appearance.appearance, equalizer.state) { contents, progress, appearance, sound ->
+        combine(contents, progress, appearance.appearance, equalizer.state, lyrics.online) { contents, progress, appearance, sound, lyricsOnline ->
             SettingsUiState(
                 appearance = appearance,
                 equalizer = sound,
+                lyricsOnline = lyricsOnline,
+                lyricsNote = progress.lyricsNote,
                 playlistCount = contents.playlists,
                 editedSongCount = contents.songs,
                 working = progress.working,
@@ -57,7 +63,11 @@ class SettingsViewModel(
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = SettingsUiState(appearance = appearance.appearance.value, equalizer = equalizer.state.value),
+            initialValue = SettingsUiState(
+                appearance = appearance.appearance.value,
+                equalizer = equalizer.state.value,
+                lyricsOnline = lyrics.online.value,
+            ),
         )
 
     /** The user picked a look. It takes effect at once, on the app and on its widgets. */
@@ -82,6 +92,24 @@ class SettingsViewModel(
 
     /** The finger has lifted from the bands. */
     fun settleEqualizer() = equalizer.settle()
+
+    /** The user allowed, or stopped allowing, songs' words to be looked up online. */
+    fun setLyricsOnline(allowed: Boolean) = lyrics.setOnline(allowed)
+
+    /** Deletes every set of words that was fetched online, and says how many there were. */
+    fun deleteDownloadedLyrics() {
+        // Taken down first, so that the same sentence said twice is still said twice.
+        progress.update { it.copy(lyricsNote = null) }
+        viewModelScope.launch {
+            val songs = lyrics.deleteDownloaded()
+            val note = when (songs) {
+                0 -> "There were no downloaded lyrics to delete."
+                1 -> "Deleted the lyrics of 1 song."
+                else -> "Deleted the lyrics of $songs songs."
+            }
+            progress.update { it.copy(lyricsNote = note) }
+        }
+    }
 
     /** What to offer as the backup's name. Dated, so two backups in one folder can be told apart. */
     fun backupFileName(): String = "Mellow backup ${LocalDate.now()}.json"
@@ -144,13 +172,14 @@ class SettingsViewModel(
         progress.update { it.copy(working = true) }
         viewModelScope.launch {
             val result = job()
-            progress.value = Progress(working = false, result = result)
+            progress.update { it.copy(working = false, result = result) }
         }
     }
 
     private fun counted(count: Int, noun: String): String = if (count == 1) "1 $noun" else "$count ${noun}s"
 
-    private data class Progress(val working: Boolean = false, val result: BackupResult? = null)
+    /** What the page has been told so far: of a backup under way or done, and of lyrics deleted. */
+    private data class Progress(val working: Boolean = false, val result: BackupResult? = null, val lyricsNote: String? = null)
 
     companion object {
         private const val NeedsAccess =
@@ -161,7 +190,8 @@ class SettingsViewModel(
             playlists: PlaylistRepository,
             appearance: AppearanceRepository,
             equalizer: EqualizerController,
+            lyrics: LyricsRepository,
         ): ViewModelProvider.Factory =
-            viewModelFactory { initializer { SettingsViewModel(library, playlists, appearance, equalizer) } }
+            viewModelFactory { initializer { SettingsViewModel(library, playlists, appearance, equalizer, lyrics) } }
     }
 }

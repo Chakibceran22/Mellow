@@ -3,9 +3,13 @@
 
     <!-- No cloud backup: the app keeps nothing of its own yet. The music belongs to the
          phone, not to Mellow. Revisit once there are settings or playlists worth keeping. -->
+    <!-- requestLegacyExternalStorage is for Android 10 alone, and for one thing: reading a
+         lyrics file that lies beside a song. Android 11 and later ignore it and let an app
+         that may read music read such a file anyway. -->
     <application
         android:name=".MellowApplication"
         android:allowBackup="false"
+        android:requestLegacyExternalStorage="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"

@@ -2,6 +2,7 @@ package com.mellow.core.data
 
 import android.content.IntentSender
 import com.mellow.core.model.Album
+import com.mellow.core.model.Artist
 import com.mellow.core.model.SearchResults
 import com.mellow.core.model.Track
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +57,23 @@ interface LibraryRepository {
 
     /** An album's tracks in playing order. */
     suspend fun albumTracks(albumId: String): List<Track>
+
+    /** A page of every artist with music on the phone, by name. */
+    suspend fun artists(offset: Int, limit: Int): List<Artist>
+
+    suspend fun artist(id: String): Artist?
+
+    /** An artist's albums, by title. */
+    suspend fun artistAlbums(artistId: String): List<Album>
+
+    /** Everything by an artist: album by album, each in playing order. */
+    suspend fun artistTracks(artistId: String): List<Track>
+
+    /** The artist this track is by, for going from a song to whoever made it. Null if the phone does not say. */
+    suspend fun artistIdOfTrack(trackId: String): String?
+
+    /** The artist this album is by. Null if the phone does not say. */
+    suspend fun artistIdOfAlbum(albumId: String): String?
 
     /** Those of these tracks that are still on the phone, in no particular order. */
     suspend fun tracksById(ids: Collection<String>): List<Track>
