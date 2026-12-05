@@ -264,7 +264,7 @@ private fun EditSong(
     }
     if (picture is PictureChange.UseItsOwn) {
         Spacer(Modifier.height(10.dp))
-        Text("Its own picture will show again when you save.", style = MellowTheme.type.caption, color = colors.inkMuted)
+        Text("Its own picture will show again when you save. That part changes no file.", style = MellowTheme.type.caption, color = colors.inkMuted)
     }
 
     Spacer(Modifier.height(16.dp))

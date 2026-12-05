@@ -63,7 +63,8 @@ class MellowWidgets(
 ) {
 
     private val context = context.applicationContext
-    private val manager: AppWidgetManager = AppWidgetManager.getInstance(this.context)
+    /** Null on a device that has no widgets at all (a television, a car), where there is nothing to keep in step. */
+    private val manager: AppWidgetManager? = AppWidgetManager.getInstance(this.context)
     private val renderer = WidgetRenderer(this.context)
 
     /** Lives as long as the process. */
@@ -143,21 +144,29 @@ class MellowWidgets(
 
     /** Sends every widget a description of what is on at the moment it is its turn. */
     private suspend fun draw() = drawing.withLock {
+        val manager = manager ?: return@withLock
         withContext(Dispatchers.IO) {
-            try {
-                for (kind in Kinds) {
-                    for (id in manager.getAppWidgetIds(ComponentName(context, kind.provider))) {
-                        ensureActive()
+            for (kind in Kinds) {
+                val ids = try {
+                    manager.getAppWidgetIds(ComponentName(context, kind.provider))
+                } catch (failure: Exception) {
+                    Log.w(Tag, "Could not list the widgets", failure)
+                    continue
+                }
+                for (id in ids) {
+                    ensureActive()
+                    // Each by itself: one widget that will not be drawn must not leave the others showing an old song.
+                    try {
                         // Read now, not when this was asked for: a wait for the lock may have let the song change.
                         val views = renderer.render(shownOf(playback.state.value), appearance.value, manager.getAppWidgetOptions(id), kind.size)
                         manager.updateAppWidget(id, views)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        // A launcher that refuses a description leaves the widget as it was. Nothing in the app depends on it.
+                        Log.w(Tag, "Could not draw a widget", failure)
                     }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                // A launcher that refuses a description leaves the widget as it was. Nothing in the app depends on it.
-                Log.w(Tag, "Could not draw the widgets", failure)
             }
         }
     }

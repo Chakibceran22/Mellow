@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import android.provider.DocumentsContract
 import com.mellow.core.data.BackupContents
 import com.mellow.core.data.ExportOutcome
 import com.mellow.core.data.ImportOutcome
@@ -86,14 +87,18 @@ class LocalPlaylistRepository(
         // Normally one pass. A second is only needed when a track in the page has left
         // the phone: it is marked, and the page is read again without it, so a page is
         // never short unless the playlist really ends there.
+        var here = emptyList<Track>()
         repeat(MissingPasses) {
             val ids = withContext(Dispatchers.IO) { readTrackIds(database.readableDatabase, playlistId, limit, offset) }
             val found = library.tracksById(ids).associateBy(Track::id)
+            here = ids.mapNotNull(found::get)
             val gone = ids.filterNot(found::containsKey)
-            if (gone.isEmpty() || !library.access.value) return ids.mapNotNull(found::get)
+            if (gone.isEmpty() || !library.access.value) return here
             markMissing(gone, missing = true)
         }
-        return emptyList()
+        // Still finding gaps after that many passes. What the last pass did find is given:
+        // a page with nothing in it would read as a playlist that ends here, or is empty.
+        return here
     }
 
     /**
@@ -217,11 +222,31 @@ class LocalPlaylistRepository(
 
     // ── Backup ──────────────────────────────────────────────────────────────
 
-    override suspend fun backupContents(): BackupContents = withContext(Dispatchers.IO) {
-        BackupContents(playlists = readRows(tracksEach = 0).size, songs = library.edits.all().size)
+    override suspend fun backupContents(): BackupContents {
+        val playlists = withContext(Dispatchers.IO) { readRows(tracksEach = 0).size }
+        val edited = withContext(Dispatchers.IO) { library.edits.all().keys.map(Long::toString) }
+        // Only the edits of songs that are still on the phone: a backup leaves the others
+        // out, and counting them would offer to back up something that comes to nothing.
+        return BackupContents(playlists = playlists, songs = if (edited.isEmpty()) 0 else library.tracksAsFiled(edited).size)
     }
 
     override suspend fun exportTo(destinationUri: String): ExportOutcome {
+        val outcome = export(destinationUri)
+        // The file was made, empty, when the user chose where to save. If nothing went
+        // into it, it is taken away again: left there it would look like a backup.
+        if (outcome !is ExportOutcome.Saved) {
+            withContext(Dispatchers.IO) {
+                try {
+                    DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(destinationUri))
+                } catch (_: Exception) {
+                    // Not every place a file can be saved lets it be removed again.
+                }
+            }
+        }
+        return outcome
+    }
+
+    private suspend fun export(destinationUri: String): ExportOutcome {
         // Without the music index every playlist would be written out empty, and the file
         // would look like a good backup while holding nothing.
         if (!library.access.value) return ExportOutcome.NeedsAccess
@@ -307,7 +332,7 @@ class LocalPlaylistRepository(
 
         // The edits to songs. Each picture is stored once, then shared by the songs that use it.
         var songs = 0
-        val located = backup.songs.map { it to locate(it.track, sameIds)?.toLongOrNull() }
+        val located = backup.songs.map { it to locate(it.track, sameIds, sure = true)?.toLongOrNull() }
         withContext(Dispatchers.IO) {
             val storedPictures = HashMap<String, String>()
             for ((song, id) in located) {
@@ -322,6 +347,8 @@ class LocalPlaylistRepository(
             }
         }
         if (songs > 0) library.editsChanged()
+        // An edit whose song could not be found for certain is a song left out, like any other.
+        missing += located.count { (_, id) -> id == null }
 
         return ImportOutcome.Restored(playlists = backup.playlists.size, tracks = added, missing = missing, songs = songs)
     }
@@ -337,15 +364,19 @@ class LocalPlaylistRepository(
      * after the phone has re-indexed its music, the track is found by what it is: same
      * title, then whichever candidate agrees most on artist, album and length. All of it
      * compares what the files say, never what a song has been renamed to in Mellow.
+     *
+     * @param sure take no chances: the only song of that title is not enough, it has to
+     *   agree on more. For what will be written into the song's file, where a wrong guess
+     *   puts one song's names and cover into another for good.
      */
-    private suspend fun locate(saved: SavedTrack, sameIds: Map<String, Track>): String? {
+    private suspend fun locate(saved: SavedTrack, sameIds: Map<String, Track>, sure: Boolean = false): String? {
         val sameId = sameIds[saved.id]
         if (sameId != null && sameId.title.equals(saved.title, ignoreCase = true)) return sameId.id
 
         val candidates = library.tracksTitled(saved.title)
         return candidates.maxByOrNull { likeness(it, saved) }
             // With several songs of the same name, a wrong guess is worse than a gap.
-            ?.takeIf { candidates.size == 1 || likeness(it, saved) >= ConfidentLikeness }
+            ?.takeIf { (candidates.size == 1 && !sure) || likeness(it, saved) >= ConfidentLikeness }
             ?.id
     }
 
@@ -490,7 +521,12 @@ class LocalPlaylistRepository(
         const val CoversShown = 4
         const val CoverCandidates = 12
         const val StatementChunk = 400
-        const val MissingPasses = 4
+        /**
+         * How many times a page is read again after songs in it turn out to have left the
+         * phone. Each pass brings in as many new songs as the last found gone, and those
+         * can be gone too (an album deleted whole), so a few passes are not always enough.
+         */
+        const val MissingPasses = 32
 
         const val PictureKind = "playlist"
 

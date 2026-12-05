@@ -119,7 +119,10 @@ class LibraryViewModel(
                 currentTrackId = playback.trackId,
                 isPlaying = playback.isPlaying,
             )
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
+            // Kept going for as long as the Library lives, and not let lapse while the
+            // app is out of sight: started afresh it has no playlists for a moment, and
+            // the page that was open would slide away and come back.
+        }.stateIn(viewModelScope, SharingStarted.Lazily, LibraryUiState())
 
     /** Whether this phone lets Mellow ask to delete audio files. */
     val canDeleteFiles: Boolean get() = library.canDeleteFiles
@@ -335,6 +338,8 @@ class LibraryViewModel(
     }
 
     fun addTo(playlist: Playlist, trackIds: Set<String>) {
+        // The rows can still be pressed while the sheet slides away. A second press adds nothing.
+        if (sheet !is LibrarySheet.AddTo) return
         sheet = null
         viewModelScope.launch {
             val added = playlists.add(playlist.id, trackIds)
@@ -432,12 +437,18 @@ class LibraryViewModel(
             writeToSongs(touched, ifRefused = "Nothing was changed. The song is as it was.") {
                 var done = library.writeSongDetails(song.id, title, artist, album, newPicture)
                 if (newPicture != null && mates.isNotEmpty() && !done.pictureUnreadable) done += library.writeCoverPicture(mates, newPicture)
-                if (picture == PictureChange.UseItsOwn) library.clearCoverPicture(listOf(song.id))
+                val ownPictureBack = picture == PictureChange.UseItsOwn
+                if (ownPictureBack) library.clearCoverPicture(listOf(song.id))
                 playback.refresh(library.tracksById(touched))
+                val couldNotWrite = done.changed == 0 && (done.failed > 0 || done.notAllowed)
                 say(
                     message = when {
                         done.pictureUnreadable -> "That picture could not be opened. Nothing was changed."
-                        done.changed == 0 -> "The song could not be changed. It is as it was."
+                        // Its own picture is back all the same: that took no writing.
+                        couldNotWrite && ownPictureBack -> "Its own picture shows again. The names could not be changed."
+                        couldNotWrite -> "The song could not be changed. It is as it was."
+                        // The file already said all of it. What Mellow kept over it was dropped, which is the change asked for.
+                        done.changed == 0 -> "Saved your changes"
                         done.written == 0 -> "Saved in Mellow only: this kind of file cannot be changed"
                         mates.isNotEmpty() -> "Saved, and wrote the picture into ${songs(done.written)}" + leftOut(done)
                         else -> "Saved into the song itself"
@@ -646,6 +657,8 @@ class LibraryViewModel(
             if (ids.isEmpty()) return@launch
             writeToSongs(ids, ifRefused = "Nothing was written. Mellow will ask again next time it opens.") {
                 val done = library.writeAwaited()
+                // Asked about and dealt with. What is still waiting has been offered; only more than that is news.
+                askedToMove = library.songsAwaitingWrite().all.size
                 playback.refresh(library.tracksById(ids))
                 say(
                     when {

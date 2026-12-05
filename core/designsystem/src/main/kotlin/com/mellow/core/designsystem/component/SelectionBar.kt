@@ -1,5 +1,6 @@
 package com.mellow.core.designsystem.component
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -56,7 +58,9 @@ fun SelectionBar(
 ) {
     val colors = MellowTheme.colors
     GlassSurface(
-        modifier = modifier,
+        // A touch on the bar itself, between its buttons, goes no further. Without this it
+        // would fall through to the list underneath and pick or unpick a row nobody can see.
+        modifier = modifier.pointerInput(Unit) { detectTapGestures { } },
         shape = GlassShape.Continuous(MellowTheme.radii.card),
         // Thick: it carries small labels, and it comes up over a list that is still showing.
         style = MellowTheme.glass.thick,

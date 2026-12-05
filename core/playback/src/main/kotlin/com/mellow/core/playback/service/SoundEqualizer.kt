@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.Equalizer
+import android.os.SystemClock
 import com.mellow.core.playback.EqualizerPreset
 import com.mellow.core.playback.EqualizerState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,6 +69,22 @@ internal object SoundEqualizer {
 
     private var effect: Equalizer? = null
     private var session = 0
+
+    /**
+     * The audio session the player last said its sound is on, or zero when there is no
+     * player. Kept when the effect is lost, so that a new one can be made for it.
+     */
+    private var playerSession = 0
+
+    /** What the phone answered when asked whether it has an equalizer at all. Null if it would not say. */
+    private var phoneHasOne: Boolean? = null
+
+    /** How many times in a row an equalizer could not be made for the player, and when the last was. */
+    private var failedMakes = 0
+    private var lastFailedAt = 0L
+
+    /** True while a lost effect is being made again, so that a second failure does not start a third try. */
+    private var mending = false
 
     /** How low and how high the effect lets a band go, in hundredths of a decibel, which is what it counts in. */
     private var floor = -1_500
@@ -170,7 +187,10 @@ internal object SoundEqualizer {
     fun attach(audioSession: Int) = worker.execute { attachNow(audioSession) }
 
     /** The player is going away, and the effect with it. What is wanted is kept for the next one. */
-    fun detach() = worker.execute { letGo() }
+    fun detach() = worker.execute {
+        playerSession = 0
+        letGo()
+    }
 
     // ── On the worker ───────────────────────────────────────────────────────
 
@@ -191,6 +211,7 @@ internal object SoundEqualizer {
         } catch (_: RuntimeException) {
             null
         }
+        phoneHasOne = offered
         // Only a clear no counts. If the phone would not say, the player's own session will settle it.
         if (offered == false) {
             synchronized(this) { _state.value = _state.value.copy(available = false) }
@@ -217,13 +238,25 @@ internal object SoundEqualizer {
     }
 
     private fun attachNow(audioSession: Int) {
-        if (audioSession <= 0 || (audioSession == session && effect != null)) return
+        if (audioSession <= 0) return
+        playerSession = audioSession
+        val standing = effect
+        if (standing != null && audioSession == session) {
+            // Already on it, as long as it is still ours to set: the system can take an
+            // effect back, and another app can take charge of it. Either way it says so
+            // when asked who is in charge, and a dead one will not answer at all.
+            val alive = try {
+                standing.hasControl() && standing.getBandLevel(0.toShort()).let { true }
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (alive) return
+        }
         letGo()
         val made = try {
             Equalizer(0, audioSession)
         } catch (_: RuntimeException) {
-            // No equalizer on this phone, or none to spare right now.
-            synchronized(this) { _state.value = _state.value.copy(available = false) }
+            couldNotMake()
             return
         }
         try {
@@ -235,17 +268,40 @@ internal object SoundEqualizer {
             toldEnabled = null
         } catch (_: RuntimeException) {
             release(made)
-            synchronized(this) { _state.value = _state.value.copy(available = false) }
+            couldNotMake()
             return
         }
         effect = made
         session = audioSession
+        failedMakes = 0
         tell()
+    }
+
+    /**
+     * An equalizer could not be made for the player. On a phone that says it has one, that
+     * can be a passing thing (none to spare just now), so it is tried again when something
+     * is set or played. A phone that never said so, or one that has failed several times
+     * running, is taken at its word: the page then says there is none, rather than
+     * showing controls that change nothing. A later success puts it back.
+     */
+    private fun couldNotMake() {
+        failedMakes++
+        lastFailedAt = SystemClock.elapsedRealtime()
+        if (phoneHasOne != true || failedMakes >= GiveUpAfter) {
+            synchronized(this) { _state.value = _state.value.copy(available = false) }
+        }
     }
 
     /** Puts what is wanted on the effect, saying only what it has not already been told. */
     private fun tell() {
-        val made = effect ?: return
+        val made = effect ?: run {
+            // The effect was lost, or never made. While the player is still there, a new
+            // one is made for it, and making it puts everything wanted on it. Not over
+            // and over, though: a band being dragged comes here many times a second.
+            val waited = SystemClock.elapsedRealtime() - lastFailedAt >= RetryAfterMs
+            if (playerSession > 0 && (failedMakes == 0 || waited)) attachNow(playerSession)
+            return
+        }
         val enabled = _state.value.enabled
         val wanted = levels
         try {
@@ -261,8 +317,17 @@ internal object SoundEqualizer {
                 toldEnabled = enabled
             }
         } catch (_: RuntimeException) {
-            // The system took the effect back. The next audio session gets a new one.
+            // The system took the effect back. A new one is made at once, which puts
+            // what was just asked for on it; if that one fails too, it is left for later.
             letGo()
+            if (!mending && playerSession > 0) {
+                mending = true
+                try {
+                    attachNow(playerSession)
+                } finally {
+                    mending = false
+                }
+            }
         }
     }
 
@@ -301,17 +366,23 @@ internal object SoundEqualizer {
         synchronized(this) {
             val range = min(-layout.floor, layout.ceiling) / 100f
             val now = _state.value
-            if (now.frequencies == layout.frequencies && now.range == range) {
-                if (!now.available) _state.value = now.copy(available = true)
-                return
+            val news = now.frequencies != layout.frequencies || now.range != range
+            if (news) {
+                val set = levelsFor(now.preset, layout.frequencies, range)
+                levels = set
+                _state.value = now.copy(available = true, frequencies = layout.frequencies, levels = set.toList(), range = range)
+            } else if (!now.available) {
+                _state.value = now.copy(available = true)
             }
-            val set = levelsFor(now.preset, layout.frequencies, range)
-            levels = set
-            _state.value = now.copy(available = true, frequencies = layout.frequencies, levels = set.toList(), range = range)
-            prefs?.edit()
-                ?.putString(KeyBands, layout.frequencies.joinToString(","))
-                ?.putFloat(KeyRange, range)
-                ?.apply()
+            // Written down even when it is just what was assumed. Otherwise a phone with
+            // the usual five bands would be asked again every time the app starts.
+            val stored = prefs
+            if (stored != null && (news || !stored.contains(KeyBands) || !stored.contains(KeyRange))) {
+                stored.edit()
+                    .putString(KeyBands, layout.frequencies.joinToString(","))
+                    .putFloat(KeyRange, range)
+                    .apply()
+            }
         }
     }
 
@@ -369,6 +440,12 @@ internal object SoundEqualizer {
 
     /** The pitches a shape is pinned down at, in hertz. They are the middles of the five bands most phones have. */
     private val Pins = floatArrayOf(60f, 230f, 910f, 3_600f, 14_000f)
+
+    /** After this many failures running, the phone is taken to have no equalizer for the player. */
+    private const val GiveUpAfter = 3
+
+    /** How long to leave it after a failure before trying to make one again. */
+    private const val RetryAfterMs = 2_000L
 
     private const val Store = "equalizer"
     private const val KeyEnabled = "enabled"

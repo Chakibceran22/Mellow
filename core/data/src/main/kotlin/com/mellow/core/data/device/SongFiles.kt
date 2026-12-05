@@ -123,6 +123,13 @@ internal class SongFiles(context: Context) {
     private suspend fun change(trackId: Long, build: (current: File, next: File) -> Unit): Outcome = oneAtATime.withLock {
         withContext(Dispatchers.IO) {
             work.mkdirs()
+            // Copies left by a write that died before it reached its song. Nothing else is
+            // being written while this runs, so any copy with no journal standing for it
+            // mends nothing, and each one is a whole song's worth of room.
+            work.listFiles()?.forEach { left ->
+                val journalOfIt = File(work, left.name.substringBefore('.') + JournalSuffix)
+                if (!left.name.endsWith(JournalSuffix) && !journalOfIt.exists()) left.delete()
+            }
             // A write to this song that was cut short comes first: it may not be whole.
             if (journal(trackId).exists()) {
                 val settled = finishLocked(trackId)
@@ -155,8 +162,8 @@ internal class SongFiles(context: Context) {
     private fun replace(trackId: Long, song: Uri, with: File, fallback: File): Outcome {
         val print = print(with)
         // From here until the journal is deleted the song may be half written. The
-        // journal says so, and names what it should end up as.
-        writeWhole(journal(trackId), "${with.length()}\n$print\n".toByteArray())
+        // journal says so, and names what it should end up as and which file it is.
+        writeWhole(journal(trackId), "${with.length()}\n$print\n${pathOf(song).orEmpty()}\n".toByteArray())
         try {
             send(with, song)
         } catch (_: SecurityException) {
@@ -203,6 +210,16 @@ internal class SongFiles(context: Context) {
             val lines = journal.readLines()
             val length = lines.getOrNull(0)?.toLongOrNull()
             val print = lines.getOrNull(1)
+            // The number a song goes by is Android's, and can come to name a different
+            // file if Android rebuilds its index while a write stands unfinished. The
+            // copies belong to the file the journal names and to no other: written over
+            // another song, they would replace it for good.
+            val meant = lines.getOrNull(2)?.takeIf { it.isNotEmpty() }
+            val named = pathOf(song)
+            if (meant != null && named != null && meant != named) {
+                tidy()
+                return Outcome.CannotRead
+            }
             // The write itself may have finished, and only the tidying up been lost.
             if (length != null && print != null && holds(song, length, print)) {
                 tidy()
@@ -238,6 +255,16 @@ internal class SongFiles(context: Context) {
     private fun address(trackId: Long): Uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, trackId)
 
     private fun journal(trackId: Long) = File(work, "$trackId$JournalSuffix")
+
+    /** Where Android keeps this song's file, which is what tells one file from another. Null if it will not say. */
+    private fun pathOf(song: Uri): String? = try {
+        resolver.query(song, arrayOf(PathColumn), null, null, null)?.use { row ->
+            // Kept on one line of the journal, so a path that would not fit on one is not kept.
+            if (row.moveToFirst()) row.getString(0)?.takeIf { '\n' !in it } else null
+        }
+    } catch (_: RuntimeException) {
+        null
+    }
 
     /** Copies the song into [into]. False if it cannot be opened. */
     private fun copyIn(song: Uri, into: File): Boolean = try {
@@ -357,6 +384,7 @@ internal class SongFiles(context: Context) {
 
     private companion object {
         const val JournalSuffix = ".journal"
+        const val PathColumn = "_data"
         const val CurrentSuffix = ".orig"
         const val NextSuffix = ".new"
         const val Chunk = 64 * 1024

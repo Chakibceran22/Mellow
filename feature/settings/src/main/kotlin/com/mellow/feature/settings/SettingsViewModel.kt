@@ -122,7 +122,7 @@ class SettingsViewModel(
 
     private fun restored(outcome: ImportOutcome.Restored): String {
         val added = when {
-            outcome.playlists == 0 && outcome.songs == 0 -> "That backup holds nothing."
+            outcome.playlists == 0 && outcome.songs == 0 && outcome.missing == 0 -> "That backup holds nothing."
             outcome.tracks == 0 && outcome.missing == 0 && outcome.songs == 0 -> "Everything in that backup is already here."
             outcome.tracks == 0 && outcome.songs == 0 -> "Nothing was added."
             outcome.tracks == 0 -> "Put back your edits to ${counted(outcome.songs, "song")}."

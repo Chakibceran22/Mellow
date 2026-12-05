@@ -13,6 +13,7 @@ import com.mellow.core.model.Playlist
 import com.mellow.core.model.Track
 import com.mellow.core.playback.PlaybackController
 import com.mellow.core.playback.QueueSource
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -213,11 +214,19 @@ class HomeViewModel(
             playback.togglePlayPause()
             return
         }
-        viewModelScope.launch {
+        starting?.cancel()
+        starting = viewModelScope.launch {
             val albumTracks = library.albumTracks(albumId)
             if (albumTracks.isNotEmpty()) playback.play(albumTracks, source = source, sourceLabel = albumTracks.first().album)
         }
     }
+
+    /**
+     * The album or playlist that was last tapped, while its songs are still being read.
+     * A second tap takes its place: otherwise whichever was slower to read would be the
+     * one left playing, and that is the bigger one, not the later one.
+     */
+    private var starting: Job? = null
 
     /**
      * For playlists on the shelf: pause or resume if it is what is on, otherwise play it from
@@ -231,7 +240,8 @@ class HomeViewModel(
             return
         }
         val name = shelfPlaylists.value?.firstOrNull { it.id == playlistId }?.name
-        viewModelScope.launch {
+        starting?.cancel()
+        starting = viewModelScope.launch {
             if (current.shuffle) {
                 val all = playlists.tracks(playlistId)
                 if (all.isNotEmpty()) playback.play(all, startIndex = null, source = source, sourceLabel = name)

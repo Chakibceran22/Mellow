@@ -1,7 +1,11 @@
 package com.mellow.core.playback
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import com.mellow.core.model.Artwork
 import com.mellow.core.model.Track
 import org.json.JSONArray
@@ -48,7 +52,8 @@ internal data class SavedItem(val track: Track, val place: Int, val queued: Long
  */
 internal class SessionStore(context: Context) {
 
-    private val resolver = context.applicationContext.contentResolver
+    private val app = context.applicationContext
+    private val resolver = app.contentResolver
     private val file = File(context.applicationContext.filesDir, "playback/last-session.json")
 
     /** The session last written, or null if there is none or it cannot be read. */
@@ -140,6 +145,9 @@ internal class SessionStore(context: Context) {
      * away), the session is given back as it is: nothing in it can be played either way.
      */
     fun stillOnPhone(session: SavedSession): SavedSession? {
+        // Asked without leave to read music, the phone answers as if it held none. That
+        // is not the tracks being gone, and must not be taken for it.
+        if (!mayReadMusic()) return session
         val asked = session.items.mapNotNullTo(HashSet()) { it.track.id.toLongOrNull() }
         val here = runCatching {
             val found = HashSet<String>()
@@ -178,6 +186,15 @@ internal class SessionStore(context: Context) {
             // It had finished on a track that is no longer here. What it stands on now has not been played.
             finished = session.finished && sameTrack,
         )
+    }
+
+    private fun mayReadMusic(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
     }
 
     private companion object {

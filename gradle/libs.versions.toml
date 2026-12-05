@@ -13,6 +13,9 @@ lifecycle = "2.11.0"
 activityCompose = "1.13.0"
 coroutines = "1.10.2"
 
+# PlaybackService relies on MediaSession.Callback.onPlayerCommandRequest, which 1.8 marks
+# deprecated but still calls. Before raising this, check it is still called for a stop:
+# without it the player card comes back after being swiped off the notification shade.
 media3 = "1.8.0"
 coil = "3.3.0"
 phosphor = "1.0.0"

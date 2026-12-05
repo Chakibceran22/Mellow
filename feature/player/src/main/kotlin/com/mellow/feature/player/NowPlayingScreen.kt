@@ -49,6 +49,7 @@ import com.mellow.feature.player.component.TrackSwipeState
 import com.mellow.feature.player.component.UpNextSheet
 import com.mellow.feature.player.component.Transport
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 /**
  * The full player. The room behind it is the same lit surface as the rest of the app,
@@ -84,7 +85,7 @@ fun NowPlayingScreen(
     GlassScene(
         modifier = modifier.fillMaxSize(),
         active = visible,
-        backdrop = { Player(viewModel, visible, queued = upNext.queued.size, onCollapse = onCollapse) },
+        backdrop = { Player(viewModel, visible, queued = upNext.queued.size, from = upNext.from, onCollapse = onCollapse) },
     ) {
         UpNextSheet(
             visible = viewModel.upNextOpen,
@@ -100,7 +101,7 @@ fun NowPlayingScreen(
 
 /** The player itself: everything but the sheet that rises over it. */
 @Composable
-private fun Player(viewModel: PlayerViewModel, visible: Boolean, queued: Int, onCollapse: () -> Unit) {
+private fun Player(viewModel: PlayerViewModel, visible: Boolean, queued: Int, from: String?, onCollapse: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val positionMs by produceState(initialValue = 0L, visible, viewModel) {
         if (visible) viewModel.position.collect { value = it }
@@ -121,7 +122,8 @@ private fun Player(viewModel: PlayerViewModel, visible: Boolean, queued: Int, on
                 .systemBarsPadding()
                 .padding(horizontal = 24.dp),
         ) {
-            TopBar(track.album, queued, onCollapse, onShowUpNext = viewModel::showUpNext)
+            // The list that was put on, when it has a name; otherwise the album the song is from.
+            TopBar(from ?: track.album, queued, onCollapse, onShowUpNext = viewModel::showUpNext)
             TrackSwipe(
                 track = track,
                 state = swipe,
@@ -169,7 +171,7 @@ private fun Player(viewModel: PlayerViewModel, visible: Boolean, queued: Int, on
  *   button that opens it carries a small mark saying so.
  */
 @Composable
-private fun TopBar(albumTitle: String, queued: Int, onCollapse: () -> Unit, onShowUpNext: () -> Unit) {
+private fun TopBar(from: String, queued: Int, onCollapse: () -> Unit, onShowUpNext: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp)) {
         GlassIconButton(
             icon = MellowIcons.Collapse,
@@ -203,7 +205,7 @@ private fun TopBar(albumTitle: String, queued: Int, onCollapse: () -> Unit, onSh
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text("Playing from", style = MellowTheme.type.caption, color = MellowTheme.colors.inkMuted)
-            Text(albumTitle, style = MellowTheme.type.headline, maxLines = 1)
+            Text(from, style = MellowTheme.type.headline, maxLines = 1)
         }
     }
 }
@@ -309,5 +311,6 @@ private val SpectrumGap = 14.dp
 
 private fun formatTime(millis: Long): String {
     val seconds = (millis / 1000).coerceAtLeast(0)
-    return "%d:%02d".format(seconds / 60, seconds % 60)
+    // Plain digits whatever language the phone is in, like every other figure in the app.
+    return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 }

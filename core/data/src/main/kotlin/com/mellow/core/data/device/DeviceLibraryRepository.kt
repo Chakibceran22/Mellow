@@ -277,7 +277,7 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
             }
         }
         // Then the names and covers Mellow has been keeping to itself.
-        val waiting = withContext(Dispatchers.IO) { editsToMove() }
+        val waiting = editsToMove()
         val batch = writeEach(waiting.keys.toList()) { id ->
             val edit = waiting[id] ?: return@writeEach null
             val jpeg = edit.picture?.let { pictures.bytes(it) ?: return@writeEach null }
@@ -286,7 +286,9 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
         withContext(Dispatchers.IO) {
             // In the file now, so no longer kept over it.
             if (batch.written.isNotEmpty()) edits.undo(batch.written)
-            noteKeptInMellow(add = batch.unfit, drop = batch.written)
+            // What would not go into its file stays with Mellow, and is not offered again:
+            // asked about every time the app opened, it would fail every time.
+            noteKeptInMellow(add = batch.unfit + batch.refused, drop = batch.written)
         }
         announceWrites(batch.written + finished)
         val moved = batch.report()
@@ -297,10 +299,18 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
         )
     }
 
-    /** What Mellow keeps over a song's file that could be in the file instead: every edit, but those known not to fit one. */
-    private fun editsToMove(): Map<Long, TrackEdits.Edit> {
+    /**
+     * What Mellow keeps over a song's file that could be in the file instead: every edit
+     * of a song that is on the phone, but those known not to fit one.
+     */
+    private suspend fun editsToMove(): Map<Long, TrackEdits.Edit> {
         val staying = keptInMellow()
-        return edits.all().filterKeys { it !in staying }
+        val kept = withContext(Dispatchers.IO) { edits.all() }.filterKeys { it !in staying }
+        if (kept.isEmpty()) return kept
+        // An edit can outlive its song, when the file is deleted with another app. There
+        // is then nothing to write it into, and offering to would be offering for ever.
+        val here = tracksAsFiled(kept.keys.map(Long::toString)).mapNotNullTo(HashSet()) { it.id.toLongOrNull() }
+        return kept.filterKeys { it in here }
     }
 
     /** What came of writing to several songs, before it is known what that means for what Mellow keeps. */
@@ -309,6 +319,9 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
 
         /** Songs of a kind that cannot be written to. */
         val unfit = ArrayList<Long>()
+
+        /** Songs that are there and of the right kind, and still would not take the change. Counted in [failed] too. */
+        val refused = ArrayList<Long>()
         var failed = 0
         var notAllowed = false
 
@@ -322,13 +335,18 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
             val wanted = withContext(Dispatchers.IO) { changes(id) }
             if (wanted == null) {
                 batch.failed++
+                batch.refused += id
                 continue
             }
             when (songFiles.write(id, wanted)) {
                 SongFiles.Outcome.Written -> batch.written += id
                 SongFiles.Outcome.NotSupported -> batch.unfit += id
                 SongFiles.Outcome.NotAllowed -> batch.notAllowed = true
-                SongFiles.Outcome.CannotRead, SongFiles.Outcome.Failed -> batch.failed++
+                SongFiles.Outcome.CannotRead -> batch.failed++
+                SongFiles.Outcome.Failed -> {
+                    batch.failed++
+                    batch.refused += id
+                }
             }
         }
         return batch

@@ -10,9 +10,12 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.lifecycleScope
 import com.mellow.app.ui.MellowApp
 import com.mellow.core.designsystem.theme.MellowTheme
@@ -67,8 +70,14 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) answer(intent)
 
         setContent {
-            MellowTheme {
-                MellowApp(container, playerAskedAt = playerAskedAt)
+            // Mellow is drawn one way round, left to right, whatever language the phone is
+            // in. Its words are English, and several things it draws by hand (the mark on
+            // the tab bar, the search bar riding in with its page) take that for granted:
+            // mirrored, they came apart from what they belong to.
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                MellowTheme {
+                    MellowApp(container, playerAskedAt = playerAskedAt)
+                }
             }
         }
     }

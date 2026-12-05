@@ -44,12 +44,15 @@ fun rememberPressState(interactionSource: InteractionSource): PressState {
                     state.position = interaction.pressPosition
                     launch { state.spring.animateTo(1f, MellowMotion.press()) }
                 }
-                is PressInteraction.Release, is PressInteraction.Cancel -> launch {
+                is PressInteraction.Release -> launch {
                     if (state.spring.value < 0.6f) {
                         state.spring.animateTo(1f, spring(dampingRatio = 1f, stiffness = 2400f))
                     }
                     state.spring.animateTo(0f, MellowMotion.press())
                 }
+                // A press that turned into something else, a scroll most often. It is
+                // simply let go of: the full dip is for a tap that was meant.
+                is PressInteraction.Cancel -> launch { state.spring.animateTo(0f, MellowMotion.press()) }
             }
         }
     }

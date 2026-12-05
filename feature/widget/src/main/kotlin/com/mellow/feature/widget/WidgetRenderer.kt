@@ -185,6 +185,9 @@ internal class WidgetRenderer(context: Context) {
             light(size)
             setImageViewBitmap(R.id.widget_cover, covers.picture(shown.artworkUri, plan.cover, plan.cover, plan.radius))
             song(shown, words = true)
+            // Two lines of title, the artist and the buttons do not all fit in a short card:
+            // the buttons would be pushed off its bottom edge.
+            setInt(R.id.widget_title, "setMaxLines", if (size.height >= TwoTitleLinesFrom) 2 else 1)
             buttons(shown, plan.previous, next = true)
         }
 
@@ -310,6 +313,9 @@ internal class WidgetRenderer(context: Context) {
 
         /** At this height and above a widget is no longer a bar. */
         const val TallFrom = 110
+
+        /** The height, in dp, from which a card has room for a title of two lines. */
+        const val TwoTitleLinesFrom = 132
 
         const val MinCover = 24
         const val MaxBarCover = 72

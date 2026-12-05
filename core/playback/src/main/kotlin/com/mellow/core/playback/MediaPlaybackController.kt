@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -18,6 +19,7 @@ import com.mellow.core.model.Track
 import com.mellow.core.playback.service.AudioLevelMeter
 import com.mellow.core.playback.service.AudioSpectrum
 import com.mellow.core.playback.service.PlaybackService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -153,6 +155,8 @@ class MediaPlaybackController(context: Context) : PlaybackController {
             }
             // Moved, by whatever means: wherever it is now, it is no longer at the end of what was put back.
             if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY)) putBackFinished = false
+            // Sound is coming out, so whatever could not be read before is behind it.
+            if (player.isPlaying) failedInARow = 0
             publish(player)
             if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) publishUpNext(player)
             if (events.containsAny(
@@ -162,11 +166,30 @@ class MediaPlaybackController(context: Context) : PlaybackController {
                     Player.EVENT_POSITION_DISCONTINUITY,
                 )
             ) {
-                writeDown(player)
+                // A pause is written at once: it is very often the last thing done before the app is put away.
+                writeDown(player, atOnce = events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying)
             }
             topUp(player, events)
         }
+
+        /**
+         * A file that cannot be played (cut short, of a kind the phone cannot read, gone
+         * since the list was made) stops the player where it stands. One bad file should
+         * not end the music, so the next one is tried. Not for ever: after a few in a row
+         * something else is wrong, and the player is left stopped on the last of them.
+         */
+        override fun onPlayerError(error: PlaybackException) {
+            val player = controller ?: return
+            if (lettingGo || ++failedInARow > SkippedInARow) return
+            val next = player.nextMediaItemIndex
+            if (next == C.INDEX_UNSET) return
+            player.seekToDefaultPosition(next)
+            player.prepare()
+        }
     }
+
+    /** How many tracks running the player has failed to open. See the listener's onPlayerError. */
+    private var failedInARow = 0
 
     override fun audioLevel(): Float = AudioLevelMeter.current()
 
@@ -240,15 +263,21 @@ class MediaPlaybackController(context: Context) : PlaybackController {
      * new list, a new track and a new position at once), and only the last of a burst is
      * worth keeping.
      */
-    private fun writeDown(player: Player) {
+    private fun writeDown(player: Player, atOnce: Boolean = false) {
         writing?.cancel()
         writing = scope.launch {
-            delay(WriteDownAfterMs)
-            if (controller !== player) return@launch
-            val session = sessionOf(player)
-            resting = session
-            // Once it is being written it is written, whatever happens to this job.
-            withContext(NonCancellable + storage) { store.write(session) }
+            if (!atOnce) delay(WriteDownAfterMs)
+            while (true) {
+                if (controller !== player) return@launch
+                val session = sessionOf(player)
+                resting = session
+                // Once it is being written it is written, whatever happens to this job.
+                withContext(NonCancellable + storage) { store.write(session) }
+                // While it plays, how far it has got is written again every so often, so
+                // that being stopped without warning costs seconds of a song and not all of it.
+                if (!player.isPlaying) return@launch
+                delay(CheckpointMs)
+            }
         }
     }
 
@@ -319,16 +348,19 @@ class MediaPlaybackController(context: Context) : PlaybackController {
 
     override fun play(queue: List<Track>, startIndex: Int?, tail: QueueTail?, source: String?, sourceLabel: String?) {
         if (queue.isEmpty()) return
-        this.source = source
-        this.sourceLabel = sourceLabel
-        // A new queue: whatever was feeding the old one is done, even mid-request.
-        feed = tail?.let { Feed(it, loaded = queue.size) }
         send { player ->
+            // Said here and not before: a player still starting up is first handed the
+            // session that was on last time, and that would put its source over this one.
+            this@MediaPlaybackController.source = source
+            this@MediaPlaybackController.sourceLabel = sourceLabel
+            // A new queue: whatever was feeding the old one is done, even mid-request.
+            feed = tail?.let { Feed(it, loaded = queue.size) }
             lastPlace = -1
-            // What the user queued themselves stays queued, whatever else is put on.
-            val kept = queuedAhead(player)
             val items = queue.mapIndexed { place, track -> track.toMediaItem(place = place) }
             val start = startIndex?.coerceIn(0, queue.lastIndex) ?: if (shuffle) Random.nextInt(queue.size) else 0
+            // What the user queued themselves stays queued, whatever else is put on. But
+            // not the very song this starts on: it is playing now, not waiting to.
+            val kept = queuedAhead(player).filter { it.mediaId != items[start].mediaId }
             if (shuffle) {
                 // The one it starts on, the user's queue, then everything else in a random order.
                 val rest = items.filterIndexed { index, _ -> index != start }.shuffled()
@@ -517,7 +549,8 @@ class MediaPlaybackController(context: Context) : PlaybackController {
 
     override fun togglePlayPause() = send { player ->
         when {
-            player.isPlaying -> player.pause()
+            // Also while a track is still being opened: it is on its way to playing, and the press means stop.
+            player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) -> player.pause()
             // Finished the queue: the same button starts it over.
             atTheEnd(player) -> {
                 player.seekToDefaultPosition(0)
@@ -608,10 +641,19 @@ class MediaPlaybackController(context: Context) : PlaybackController {
 
         feed.busy = true
         scope.launch {
-            val more = runCatching { feed.tail(feed.loaded) }.getOrDefault(emptyList())
+            val more = try {
+                feed.tail(feed.loaded)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
             // The queue was replaced while this page was being read: it belongs to nobody.
             if (this@MediaPlaybackController.feed !== feed) return@launch
             feed.busy = false
+            // It could not be read just now. That is not the end of the list: it is asked
+            // for again when the next track starts.
+            if (more == null) return@launch
             if (more.isEmpty()) {
                 this@MediaPlaybackController.feed = null
             } else {
@@ -783,6 +825,12 @@ class MediaPlaybackController(context: Context) : PlaybackController {
 
         /** How long a change waits to be written down, in case another is right behind it. */
         const val WriteDownAfterMs = 500L
+
+        /** How often, while something plays, how far it has got is written down again. */
+        const val CheckpointMs = 20_000L
+
+        /** How many tracks running may fail to open before the player stops trying the next. */
+        const val SkippedInARow = 3
 
         /** How many tracks before and after the one that is on are written down with it. */
         const val KeptBehind = 100

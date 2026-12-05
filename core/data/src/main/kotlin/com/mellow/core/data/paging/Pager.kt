@@ -45,18 +45,26 @@ class Pager<T>(
 
     private var job: Job? = null
 
+    /** True from when the next page is asked for until it has arrived. Still true if the read was cut short. */
+    private var moreOwed = false
+
     /** Reads the next page, unless one is already on its way or the list has ended. */
     fun loadMore() {
         val current = _state.value
         if (!current.loaded || current.complete || job?.isActive == true) return
-        job = scope.launch {
-            val page = fetch(current.items.size, pageSize)
-            val known = current.items.mapTo(HashSet(), key)
-            _state.value = current.copy(
-                items = current.items + page.filter { known.add(key(it)) },
-                complete = page.size < pageSize,
-            )
-        }
+        moreOwed = true
+        job = scope.launch { readNextPage() }
+    }
+
+    private suspend fun readNextPage() {
+        val current = _state.value
+        val page = fetch(current.items.size, pageSize)
+        val known = current.items.mapTo(HashSet(), key)
+        _state.value = current.copy(
+            items = current.items + page.filter { known.add(key(it)) },
+            complete = page.size < pageSize,
+        )
+        moreOwed = false
     }
 
     /**
@@ -65,17 +73,25 @@ class Pager<T>(
      * down does not jump back or flash empty when a file changes.
      */
     fun refresh() {
+        // A page that was on its way is cut short by this. Whoever asked for it will not
+        // ask again, since nothing they can see has changed, so it is read once the list
+        // has been read afresh.
+        val owed = moreOwed
         job?.cancel()
         job = scope.launch {
             val wanted = maxOf(pageSize, _state.value.items.size)
             val items = fetch(0, wanted).distinctBy(key)
             _state.value = Paged(items = items, loaded = true, complete = items.size < wanted)
+            val more = owed && !_state.value.complete
+            if (!more) moreOwed = false
+            if (more) readNextPage()
         }
     }
 
     /** Forgets everything, as if nothing had been read. */
     fun clear() {
         job?.cancel()
+        moreOwed = false
         _state.value = Paged()
     }
 }

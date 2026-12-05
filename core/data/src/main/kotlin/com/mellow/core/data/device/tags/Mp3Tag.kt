@@ -64,6 +64,12 @@ internal object Mp3Tag {
         if (changes.picture != null && !isJpeg(changes.picture)) throw Unsupported("the picture is not a JPEG")
         RandomAccessFile(source, "r").use { input ->
             val tag = read(input)
+            // A new cover takes the place of every picture in the tag, and some songs
+            // carry several (a back cover, the artist). Which is which is not looked
+            // into here, so such a song keeps them all and is not given the new one.
+            if (changes.picture != null && tag.frames.count { it.name == PictureFrame } > 1) {
+                throw Unsupported("more than one picture")
+            }
             val version = if (tag.version == 0) NewTagVersion else tag.version
             write(input, tag, version, replacements(version, changes), tailFor(tag, changes), target)
         }
@@ -236,9 +242,13 @@ internal object Mp3Tag {
         return size
     }
 
-    /** Every frame of MP3 sound opens with eleven set bits. */
+    /**
+     * Every frame of MP3 sound opens with eleven set bits, and then says which of the
+     * three layers it is. A layer of none is not MP3: it is how raw AAC opens, which
+     * begins with the same eleven bits and would otherwise be taken for it.
+     */
     private fun startsSound(first: Byte, second: Byte): Boolean =
-        first == 0xFF.toByte() && (second.toInt() and 0xE0) == 0xE0
+        first == 0xFF.toByte() && (second.toInt() and 0xE0) == 0xE0 && (second.toInt() and 0x06) != 0
 
     private fun isJpeg(bytes: ByteArray): Boolean = bytes.size >= 4 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
 

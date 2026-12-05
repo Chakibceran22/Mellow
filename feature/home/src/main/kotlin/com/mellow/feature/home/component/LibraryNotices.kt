@@ -2,6 +2,8 @@ package com.mellow.feature.home.component
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -38,20 +41,34 @@ import com.mellow.core.designsystem.theme.MellowTheme
 internal fun AccessPrompt(onAnswered: () -> Unit, modifier: Modifier = Modifier) {
     val activity = LocalActivity.current
     var systemWillNotAsk by rememberSaveable { mutableStateOf(false) }
+    // How things stood when the system was last asked to put its dialog up.
+    var wasWilling by rememberSaveable { mutableStateOf(false) }
+    var askedAt by rememberSaveable { mutableLongStateOf(0L) }
 
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted && activity != null) {
-            // After a refusal Android says whether it is still willing to ask again.
-            systemWillNotAsk = !ActivityCompat.shouldShowRequestPermissionRationale(activity, LibraryAccess.permission)
+            // Android never says outright that it has stopped asking. It has if it was
+            // willing to explain before this refusal and is not after it, or if the answer
+            // came back at once, which means no dialog was shown at all. A dialog the user
+            // merely closed says nothing either way, and they can be asked again.
+            val stillWilling = ActivityCompat.shouldShowRequestPermissionRationale(activity, LibraryAccess.permission)
+            val noDialog = SystemClock.elapsedRealtime() - askedAt < NoDialogMs
+            systemWillNotAsk = !stillWilling && (wasWilling || noDialog)
         }
         onAnswered()
+    }
+    // What Android calls the switch on the app's page in Settings. It has had three names.
+    val switchName = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> "Music and audio"
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> "Files and media"
+        else -> "Storage"
     }
 
     Notice(
         title = "Play what is already here",
         message = if (systemWillNotAsk) {
             "Mellow plays the music stored on this phone, and it needs your permission to read it. " +
-                "Turn on Music and audio for Mellow in Settings."
+                "Turn on $switchName for Mellow in Settings."
         } else {
             "Mellow plays the music stored on this phone. Allow it to read your audio files and they " +
                 "will appear here. Nothing is uploaded and nothing leaves the phone."
@@ -66,6 +83,8 @@ internal fun AccessPrompt(onAnswered: () -> Unit, modifier: Modifier = Modifier)
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)),
                     )
                 } else {
+                    wasWilling = activity != null && ActivityCompat.shouldShowRequestPermissionRationale(activity, LibraryAccess.permission)
+                    askedAt = SystemClock.elapsedRealtime()
                     ask.launch(LibraryAccess.permission)
                 }
             },
@@ -102,3 +121,6 @@ private fun Notice(
         }
     }
 }
+
+/** An answer sooner than this came from Android itself: no dialog can be read and answered that fast. */
+private const val NoDialogMs = 350L

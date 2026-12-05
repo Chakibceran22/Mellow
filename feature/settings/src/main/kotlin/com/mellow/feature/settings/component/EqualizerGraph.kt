@@ -101,7 +101,9 @@ internal fun EqualizerGraph(
         for (band in 0 until min(count, levels.size)) {
             val fader = faders.shown[band]
             val underFinger = faders.touching && faders.held == band
-            if (!underFinger && fader.targetValue != levels[band]) {
+            // By where it is, not where it was last sent: picking a second shape before
+            // the first has been reached stops the glide, and it has to be set off again.
+            if (!underFinger && fader.value != levels[band]) {
                 launch { fader.animateTo(levels[band], MellowMotion.glide()) }
             }
         }
@@ -164,17 +166,22 @@ internal fun EqualizerGraph(
                         scope.launch { faders.grip.animateTo(1f, MellowMotion.press()) }
                         var flat = levelAt(down.position.y) == 0f
                         carryTo(levelAt(down.position.y))
-                        drag(down.id) { change ->
-                            change.consume()
-                            val level = levelAt(change.position.y)
-                            // Arriving on the middle is felt as well as seen.
-                            if (level == 0f && !flat) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            flat = level == 0f
-                            carryTo(level)
+                        try {
+                            drag(down.id) { change ->
+                                change.consume()
+                                val level = levelAt(change.position.y)
+                                // Arriving on the middle is felt as well as seen.
+                                if (level == 0f && !flat) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                flat = level == 0f
+                                carryTo(level)
+                            }
+                        } finally {
+                            // Also when the drag is cut short, by the page closing under
+                            // the finger: what the hand made is still let go of and kept.
+                            faders.touching = false
+                            scope.launch { faders.grip.animateTo(0f, MellowMotion.press()) }
+                            currentOnSettle()
                         }
-                        faders.touching = false
-                        scope.launch { faders.grip.animateTo(0f, MellowMotion.press()) }
-                        currentOnSettle()
                     }
                 },
         ) {

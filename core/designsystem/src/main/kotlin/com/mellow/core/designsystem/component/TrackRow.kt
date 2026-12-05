@@ -26,6 +26,7 @@ import com.mellow.core.designsystem.theme.ContinuousCornerShape
 import com.mellow.core.designsystem.theme.MellowMotion
 import com.mellow.core.designsystem.theme.MellowTheme
 import com.mellow.core.designsystem.theme.tabular
+import java.util.Locale
 
 /** The measurements of a [TrackRow], shared with [TrackRowSkeleton] so the two cannot drift apart. */
 object TrackRowDefaults {
@@ -149,5 +150,6 @@ fun TrackRowSkeleton(modifier: Modifier = Modifier, index: Int = 0) {
 /** A length of time as minutes and seconds: 3:07. */
 fun formatDuration(millis: Long): String {
     val seconds = (millis / 1000).coerceAtLeast(0)
-    return "%d:%02d".format(seconds / 60, seconds % 60)
+    // Plain digits whatever language the phone is in.
+    return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 }

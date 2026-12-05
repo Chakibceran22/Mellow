@@ -1,6 +1,7 @@
 package com.mellow.app.ui
 
 import android.app.Activity
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -222,7 +223,10 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     // answered is kept, so the same request is not answered again when the screen is rebuilt.
     var playerShownFor by rememberSaveable { mutableLongStateOf(0L) }
     LaunchedEffect(playerAskedAt, hasTrack) {
-        if (playerAskedAt > playerShownFor && hasTrack) {
+        // Only while the asking is fresh. Asked with nothing on, and a song started much
+        // later from somewhere else, the player would otherwise rise unasked.
+        val fresh = SystemClock.elapsedRealtime() - playerAskedAt < AskedRecentlyMs
+        if (playerAskedAt > playerShownFor && hasTrack && fresh) {
             playerShownFor = playerAskedAt
             moveSheet(1f)
         }
@@ -512,3 +516,6 @@ private val SearchBarTopGap = 8.dp
 private val SelectionBarRoom = 134.dp
 private const val FlickVelocity = 1400f
 private const val ToastMillis = 2600L
+
+/** How long after a widget asked for the player that asking still counts. */
+private const val AskedRecentlyMs = 10_000L

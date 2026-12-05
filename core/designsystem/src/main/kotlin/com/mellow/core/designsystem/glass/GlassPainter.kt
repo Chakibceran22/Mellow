@@ -326,8 +326,10 @@ internal class GlassPainter {
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class RefractiveGlass {
 
-    private val round = RuntimeShader(glassSource(continuous = false))
-    private val continuous = RuntimeShader(glassSource(continuous = true))
+    // Built when first drawn with, not before: a surface is one shape or the other and
+    // only ever uses one of these, and building one is the dearest thing glass does.
+    private val round by lazy(LazyThreadSafetyMode.NONE) { RuntimeShader(glassSource(continuous = false)) }
+    private val continuous by lazy(LazyThreadSafetyMode.NONE) { RuntimeShader(glassSource(continuous = true)) }
 
     fun DrawScope.draw(layer: GraphicsLayer, frost: Frost, engine: LightingEngine, frame: GlassFrame, radius: Float) {
         val style = frame.style
@@ -385,10 +387,11 @@ private class RefractiveGlass {
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class PlainGlass {
 
-    private val round = RuntimeShader(plainGlassSource(continuous = false))
-    private val continuous = RuntimeShader(plainGlassSource(continuous = true))
-    private val roundBrush = ShaderBrush(round)
-    private val continuousBrush = ShaderBrush(continuous)
+    // Built when first drawn with, as in RefractiveGlass.
+    private val round by lazy(LazyThreadSafetyMode.NONE) { RuntimeShader(plainGlassSource(continuous = false)) }
+    private val continuous by lazy(LazyThreadSafetyMode.NONE) { RuntimeShader(plainGlassSource(continuous = true)) }
+    private val roundBrush by lazy(LazyThreadSafetyMode.NONE) { ShaderBrush(round) }
+    private val continuousBrush by lazy(LazyThreadSafetyMode.NONE) { ShaderBrush(continuous) }
 
     fun DrawScope.draw(engine: LightingEngine, frame: GlassFrame, radius: Float) {
         val style = frame.style

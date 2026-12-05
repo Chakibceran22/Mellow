@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -22,8 +23,11 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
@@ -65,7 +69,12 @@ class PlaybackService : MediaSessionService() {
         AudioSpectrum.setPlaying(false)
         player.addListener(
             object : Player.Listener {
-                override fun onIsPlayingChanged(isPlaying: Boolean) = AudioSpectrum.setPlaying(isPlaying)
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    AudioSpectrum.setPlaying(isPlaying)
+                    // The system can take the equalizer back without a word. Asking again
+                    // for the session it is already on costs nothing while it is still there.
+                    if (isPlaying) SoundEqualizer.attach(player.audioSessionId)
+                }
             },
         )
 
@@ -80,7 +89,7 @@ class PlaybackService : MediaSessionService() {
         )
 
         session = MediaSession.Builder(this, player)
-            .setCallback(DeviceAudioOnly())
+            .setCallback(SessionRules(packageName))
             .setBitmapLoader(CacheBitmapLoader(MarkWhenNoCover(this, DataSourceBitmapLoader(this))))
             .apply { launchApp()?.let(::setSessionActivity) }
             .build()
@@ -90,20 +99,19 @@ class PlaybackService : MediaSessionService() {
                 setSmallIcon(R.drawable.ic_stat_mellow)
             },
         )
-        // A stopped player shows no notification. Taking the player card off the shade is
-        // a "stop" from the system, and left to itself Media3 answers any stop by putting
-        // the notification straight back, for a player that is stopped but still has
-        // music. The card then came back once and had to be taken off a second time.
-        setShowNotificationForIdlePlayer(MediaSessionService.SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
-    /** Swiping the app away stops the service unless music is actually playing. */
+    /**
+     * Swiping the app away stops the service unless music is actually playing. A player
+     * that has stopped, or fallen over on a file it could not read, is not playing either,
+     * whatever it was last told to do.
+     */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0 ||
-            player.playbackState == Player.STATE_ENDED
+            player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE
         ) {
             stopSelf()
         }
@@ -133,16 +141,26 @@ class PlaybackService : MediaSessionService() {
 }
 
 /**
- * Resolves what a controller asks to play.
+ * What the session does with what its controllers ask of it.
  *
- * A media item loses its playable URI when it crosses from a controller to the session,
- * so the controller sends it as request metadata and it is restored here. Because the
- * session is exported (the system's media controls need that), this is also the gate: only
- * audio in the phone's own media library is accepted, whoever is asking. Nothing on the
- * network, and no other app's files.
+ * Playing. A media item loses its playable URI when it crosses from a controller to the
+ * session, so the controller sends it as request metadata and it is restored here. Because
+ * the session is exported (the system's media controls need that), this is also the gate:
+ * only audio in the phone's own media library is accepted, whoever is asking. Nothing on
+ * the network, and no other app's files.
+ *
+ * Stopping. Taking the player card off the notification shade reaches the session as a
+ * plain "stop". Media3 keeps a notification up for a player that was stopped but still has
+ * music, so the card came straight back and had to be taken off a second time. A stop
+ * from anywhere but the app's own screens is therefore passed on as what it is, the
+ * notification being dismissed, and Media3 then leaves it down until something plays.
+ * The app's own stop is a different thing (it lets go of a file while that file is
+ * rewritten, see MediaPlaybackController.letGo) and keeps its notification.
+ *
+ * @param ownPackage the app's package name, by which its own controller is known.
  */
 @OptIn(UnstableApi::class)
-private class DeviceAudioOnly : MediaSession.Callback {
+private class SessionRules(private val ownPackage: String) : MediaSession.Callback {
 
     override fun onAddMediaItems(
         mediaSession: MediaSession,
@@ -155,6 +173,29 @@ private class DeviceAudioOnly : MediaSession.Callback {
             item.buildUpon().setUri(uri).build()
         }
         return Futures.immediateFuture(playable)
+    }
+
+    // Media3 1.8 marks this deprecated in favour of wrapping the player, but still calls
+    // it for every command, and it is the one place that is told who is asking.
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onPlayerCommandRequest(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        playerCommand: Int,
+    ): Int {
+        // The system's own controls are handed over under the notification's name, so
+        // that name counts as outside too. Only the app's own controller does not.
+        val fromOutside = session.isMediaNotificationController(controller) || controller.packageName != ownPackage
+        if (playerCommand == Player.COMMAND_STOP && fromOutside) {
+            session.mediaNotificationControllerInfo?.let { notification ->
+                session.sendCustomCommand(
+                    notification,
+                    SessionCommand(MediaNotification.NOTIFICATION_DISMISSED_EVENT_KEY, Bundle.EMPTY),
+                    Bundle.EMPTY,
+                )
+            }
+        }
+        return SessionResult.RESULT_SUCCESS
     }
 }
 

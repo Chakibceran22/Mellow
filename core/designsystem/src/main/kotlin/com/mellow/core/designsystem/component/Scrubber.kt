@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -64,18 +66,36 @@ fun Scrubber(
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
+                    // Not taken hold of yet. A finger that comes down here may be on its
+                    // way to pulling the whole player down, and that is not asking for
+                    // another place in the song.
                     val down = awaitFirstDown()
-                    down.consume()
                     var last = (down.position.x / size.width).coerceIn(0f, 1f)
-                    dragging = true
-                    currentOnScrub(last)
-                    drag(down.id) { change ->
-                        change.consume()
-                        last = (change.position.x / size.width).coerceIn(0f, 1f)
-                        currentOnScrub(last)
+                    val slid = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                    if (slid == null) {
+                        // It never slid along the bar. Lifted where it came down it was a
+                        // tap, which asks for that place; anything else was not for this.
+                        val lifted = currentEvent.changes.firstOrNull { it.id == down.id }
+                        if (lifted != null && lifted.changedToUp()) {
+                            lifted.consume()
+                            currentOnScrub(last)
+                            currentOnFinished(last)
+                        }
+                        return@awaitEachGesture
                     }
-                    dragging = false
-                    currentOnFinished(last)
+                    dragging = true
+                    last = (slid.position.x / size.width).coerceIn(0f, 1f)
+                    currentOnScrub(last)
+                    try {
+                        drag(slid.id) { change ->
+                            change.consume()
+                            last = (change.position.x / size.width).coerceIn(0f, 1f)
+                            currentOnScrub(last)
+                        }
+                    } finally {
+                        dragging = false
+                        currentOnFinished(last)
+                    }
                 }
             },
     ) {

@@ -109,7 +109,8 @@ sealed interface ImportOutcome {
     /**
      * @property playlists how many the file held.
      * @property tracks how many tracks were added to playlists.
-     * @property missing how many tracks in the file are not on this phone.
+     * @property missing how many songs in the file, in its playlists or among its edited
+     *   songs, could not be found on this phone and were left out.
      * @property songs how many edited songs had their edits put back.
      */
     data class Restored(val playlists: Int, val tracks: Int, val missing: Int, val songs: Int) : ImportOutcome
