@@ -18,7 +18,7 @@ import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.mellow.core.data.LibraryAccess
 import com.mellow.core.data.AwaitingWrite
-import com.mellow.core.data.ChangesFromMellow
+import com.mellow.core.data.EditsInMellow
 import com.mellow.core.data.LibraryRepository
 import com.mellow.core.data.SongChanges
 import com.mellow.core.data.device.tags.Mp3Tag
@@ -241,62 +241,16 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
         return batch.report()
     }
 
-    override suspend fun restoreCoverPicture(trackIds: Collection<String>): SongChanges =
-        restore(trackIds, setOf(Mp3Tag.Part.Picture)) { inMellow -> edits.usePicture(inMellow, name = null) }
-
-    override suspend fun restoreSongs(trackIds: Collection<String>): SongChanges =
-        restore(trackIds, setOf(Mp3Tag.Part.Names, Mp3Tag.Part.Picture)) { inMellow -> edits.undo(inMellow) }
-
-    /**
-     * Returns [parts] of these songs to what they were before Mellow changed them: in the
-     * file, for the songs whose file holds the change, and by [forget]ting what Mellow
-     * keeps over the file for the ones that have such a thing.
-     */
-    private suspend fun restore(trackIds: Collection<String>, parts: Set<Mp3Tag.Part>, forget: (List<Long>) -> Unit): SongChanges {
-        val ids = trackIds.mapNotNull(String::toLongOrNull)
-        val written = ArrayList<Long>()
-        var failed = 0
-        var notAllowed = false
-        for (id in ids) {
-            // Only where that part is in fact not what it was. Rewriting a file to say what it says already is a risk for nothing.
-            if (songFiles.changedParts(id).none { it in parts }) continue
-            when (songFiles.putBack(id, parts)) {
-                SongFiles.Outcome.Written -> written += id
-                SongFiles.Outcome.NotAllowed -> notAllowed = true
-                SongFiles.Outcome.Failed -> failed++
-                // Nothing left to go back to: the song has gone, or is not the song it was.
-                SongFiles.Outcome.NotSupported, SongFiles.Outcome.CannotRead -> Unit
-            }
-        }
-        val shownAgain = withContext(Dispatchers.IO) {
-            val kept = edits.all()
-            val inMellow = ids.filter { id ->
-                val edit = kept[id] ?: return@filter false
-                Mp3Tag.Part.Names in parts || edit.picture != null
-            }
-            if (inMellow.isNotEmpty()) forget(inMellow)
-            noteKeptInMellow(drop = ids.filter { edits.all()[it] == null })
-            inMellow
-        }
-        announceWrites(written)
-        return SongChanges(written = (written + shownAgain).distinct().size, failed = failed, notAllowed = notAllowed)
-    }
-
-    override suspend fun changesFromMellow(trackIds: Collection<String>): ChangesFromMellow {
-        val edited = withContext(Dispatchers.IO) { edits.all() }
-        val written = HashSet<String>()
-        val kept = HashSet<String>()
+    override suspend fun editsInMellow(trackIds: Collection<String>): EditsInMellow {
+        val kept = withContext(Dispatchers.IO) { edits.all() }
+        val all = HashSet<String>()
         val pictures = HashSet<String>()
         for (text in trackIds) {
-            val id = text.toLongOrNull() ?: continue
-            val parts = songFiles.changedParts(id)
-            if (parts.isNotEmpty()) written += text
-            if (Mp3Tag.Part.Picture in parts) pictures += text
-            val edit = edited[id] ?: continue
-            kept += text
+            val edit = kept[text.toLongOrNull() ?: continue] ?: continue
+            all += text
             if (edit.picture != null) pictures += text
         }
-        return ChangesFromMellow(written, kept, pictures)
+        return EditsInMellow(all, pictures)
     }
 
     override suspend fun songsAwaitingWrite(): AwaitingWrite {

@@ -198,8 +198,9 @@ private class Openings {
  * cover.
  *
  * What is changed here is written into the song's own file, names and cover alike, so it
- * becomes true of the song everywhere and not only in Mellow. The sheet says so above its
- * button, because that is a bigger thing to agree to than a change inside one app.
+ * becomes true of the song everywhere and not only in Mellow. It is also for good: nothing
+ * of the song as it was is kept, so there is no going back. The sheet says so above its
+ * button, in the colour of things that cannot be undone ([CannotBeUndone]).
  *
  * Nothing changes until Save is pressed, the picture included.
  *
@@ -234,8 +235,7 @@ private fun EditSong(
         else -> PictureChange.Keep
     }
     // What the cover will be once saved. A cover Mellow only keeps to itself hides the
-    // song's own, which can be shown. One written into the file replaced it there, and
-    // the original is put aside where there is no picture to show of it until it is back.
+    // song's own, which can be shown again. One written into the file replaced it for good.
     val preview = when (picture) {
         is PictureChange.Use -> picture.pictureUri
         PictureChange.UseItsOwn -> filed?.artwork?.uri?.takeIf { it != song.artwork.uri }
@@ -264,7 +264,7 @@ private fun EditSong(
     }
     if (picture is PictureChange.UseItsOwn) {
         Spacer(Modifier.height(10.dp))
-        Text("The picture it came with will be put back when you save.", style = MellowTheme.type.caption, color = colors.inkMuted)
+        Text("Its own picture will show again when you save.", style = MellowTheme.type.caption, color = colors.inkMuted)
     }
 
     Spacer(Modifier.height(16.dp))
@@ -301,11 +301,7 @@ private fun EditSong(
 
     if (writesToSong) {
         Spacer(Modifier.height(14.dp))
-        Text(
-            text = "Saved into the song itself, so every app shows it. Android will ask you to allow it.",
-            style = MellowTheme.type.caption,
-            color = colors.inkMuted,
-        )
+        CannotBeUndone("This changes the song file itself and cannot be undone.")
     }
     Spacer(Modifier.height(if (writesToSong) 12.dp else 18.dp))
     Button(
@@ -313,10 +309,11 @@ private fun EditSong(
         onClick = { onSave(title.text, artist.text, album.text, picture, wholeAlbum) },
         modifier = Modifier.fillMaxWidth(),
     )
-    // Only when there is something to undo: the song already differs from its file.
+    // Only for what Mellow keeps over the song's file, which can be dropped. What is in
+    // the file cannot.
     if (editing.anyEdited) {
         Spacer(Modifier.height(10.dp))
-        Button("Undo every change to this song", onClick = onUndo, kind = ButtonKind.Quiet, modifier = Modifier.fillMaxWidth())
+        Button("Undo the changes saved in Mellow only", onClick = onUndo, kind = ButtonKind.Quiet, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -393,6 +390,10 @@ private fun EditSongsTogether(
         },
         color = colors.inkMuted,
     )
+    if (writesToSongs) {
+        Spacer(Modifier.height(10.dp))
+        CannotBeUndone("This changes the song files themselves and cannot be undone.")
+    }
     Spacer(Modifier.height(18.dp))
     Button("Choose a picture for all $count", onClick = onChoosePicture, icon = MellowIcons.Picture, modifier = Modifier.fillMaxWidth())
     if (editing.anyOwnPicture) {
@@ -428,10 +429,15 @@ private fun MovePictures(count: Int, unfinished: Int, onMove: () -> Unit, onLate
         } else {
             (if (one) "1 song has a name or a cover you changed that only Mellow can see. " else "$count songs have a name or a cover you changed that only Mellow can see. ") +
                 "Written into the song itself, it becomes true of the song on this phone and in every app. " +
-                "Nothing else about the song is changed, and what it said before is kept so you can go back."
+                "Nothing else about the song is changed."
         },
         color = MellowTheme.colors.inkMuted,
     )
+    // Finishing a write that was cut short is not a new change, so it carries no warning.
+    if (!interrupted) {
+        Spacer(Modifier.height(10.dp))
+        CannotBeUndone(if (one) "This changes the song file itself and cannot be undone." else "This changes the song files themselves and cannot be undone.")
+    }
     Spacer(Modifier.height(10.dp))
     Text("Android will ask you to allow it.", color = MellowTheme.colors.inkMuted)
     Spacer(Modifier.height(18.dp))
@@ -446,6 +452,16 @@ private fun MovePictures(count: Int, unfinished: Int, onMove: () -> Unit, onLate
     )
     Spacer(Modifier.height(10.dp))
     Button("Not now", onClick = onLater, kind = ButtonKind.Quiet, modifier = Modifier.fillMaxWidth())
+}
+
+/**
+ * Said wherever something is about to be written into a song's file: the change is made
+ * in the file itself and nothing of what was there is kept. In the colour deleting is in,
+ * because it is the same kind of thing to agree to.
+ */
+@Composable
+private fun CannotBeUndone(text: String) {
+    Text(text, style = MellowTheme.type.callout, color = MellowTheme.colors.danger)
 }
 
 /** The name of a field, above it. Always visible, so a filled-in field still says what it is. */

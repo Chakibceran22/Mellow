@@ -298,11 +298,11 @@ class LibraryViewModel(
                 return@launch
             }
             val mates = ordered.singleOrNull()?.let { library.albumTracks(it.albumId).size - 1 } ?: 0
-            val fromMellow = library.changesFromMellow(trackIds)
+            val inMellow = library.editsInMellow(trackIds)
             // Another question may have come up while these were read. It keeps the screen.
             // (The sheet of more things to do is where this one is asked for; it gives way.)
             if (sheet != null && sheet !is LibrarySheet.More) return@launch
-            editing = EditingSongs(ordered, filed, mates.coerceAtLeast(0), fromMellow.pictures, fromMellow.all)
+            editing = EditingSongs(ordered, filed, mates.coerceAtLeast(0), inMellow.pictures, inMellow.all)
             sheet = LibrarySheet.EditSongs(trackIds)
         }
     }
@@ -398,7 +398,8 @@ class LibraryViewModel(
     /**
      * The edit sheet's button, for one song. What was changed is written into the song's
      * own file, names and cover alike, so it is true of the song to Android and to every
-     * other app. Android asks the user before any of it happens.
+     * other app. Android asks the user before any of it happens, and the sheet has said
+     * that it is for good: nothing of the song as it was is kept.
      *
      * @param wholeAlbum also give a newly chosen picture to the other songs of its album.
      */
@@ -418,13 +419,20 @@ class LibraryViewModel(
         }
         viewModelScope.launch {
             val newPicture = (picture as? PictureChange.Use)?.pictureUri
+            // The song's own picture comes back by dropping the one Mellow keeps over it.
+            // No file is written for that, so with nothing else to save Android is not asked.
+            if (!renamed && newPicture == null) {
+                library.clearCoverPicture(listOf(song.id))
+                playback.refresh(library.tracksById(listOf(song.id)))
+                say("Showing the song's own picture again", selectionUsed = true)
+                return@launch
+            }
             val mates = if (wholeAlbum && newPicture != null) library.albumTracks(song.albumId).map(Track::id).filter { it != song.id } else emptyList()
             val touched = listOf(song.id) + mates
             writeToSongs(touched, ifRefused = "Nothing was changed. The song is as it was.") {
-                var done = SongChanges()
-                if (renamed || newPicture != null) done += library.writeSongDetails(song.id, title, artist, album, newPicture)
+                var done = library.writeSongDetails(song.id, title, artist, album, newPicture)
                 if (newPicture != null && mates.isNotEmpty() && !done.pictureUnreadable) done += library.writeCoverPicture(mates, newPicture)
-                if (picture == PictureChange.UseItsOwn) done += library.restoreCoverPicture(listOf(song.id))
+                if (picture == PictureChange.UseItsOwn) library.clearCoverPicture(listOf(song.id))
                 playback.refresh(library.tracksById(touched))
                 say(
                     message = when {
@@ -432,7 +440,6 @@ class LibraryViewModel(
                         done.changed == 0 -> "The song could not be changed. It is as it was."
                         done.written == 0 -> "Saved in Mellow only: this kind of file cannot be changed"
                         mates.isNotEmpty() -> "Saved, and wrote the picture into ${songs(done.written)}" + leftOut(done)
-                        picture == PictureChange.UseItsOwn && !renamed -> "Put back the picture it came with"
                         else -> "Saved into the song itself"
                     },
                     selectionUsed = true,
@@ -492,30 +499,40 @@ class LibraryViewModel(
         givePicture(others, from.artwork.uri)
     }
 
-    /** Back to the pictures they came with, for every song in the edit sheet. */
+    /**
+     * Drops the covers Mellow keeps over the songs in the edit sheet, so each shows its
+     * own again. No file is touched: a cover that was written into a song stays there.
+     */
     fun useOwnCoversForEdited() {
         val ids = (sheet as? LibrarySheet.EditSongs)?.trackIds ?: return
         sheet = null
-        viewModelScope.launch { giveBackPictures(ids.toList()) }
+        viewModelScope.launch {
+            val kept = library.editsInMellow(ids).pictures
+            if (kept.isEmpty()) {
+                say("There is nothing to go back to", selectionUsed = true)
+                return@launch
+            }
+            library.clearCoverPicture(kept)
+            playback.refresh(library.tracksById(kept))
+            say(if (kept.size == 1) "Showing its own picture again" else "Showing their own pictures again", selectionUsed = true)
+        }
     }
 
-    /** Returns the song in the edit sheet to exactly what it was before Mellow changed it: its names and its picture. */
+    /**
+     * Drops everything Mellow keeps over the song in the edit sheet, names and cover, so
+     * it shows as its file has it. No file is touched, and what is in the file stays.
+     */
     fun undoEditsOfEdited() {
         val ids = (sheet as? LibrarySheet.EditSongs)?.trackIds ?: return
         sheet = null
         viewModelScope.launch {
-            val changes = library.changesFromMellow(ids)
-            if (changes.all.isEmpty()) {
+            if (library.editsInMellow(ids).all.isEmpty()) {
                 say("There is nothing to undo", selectionUsed = true)
                 return@launch
             }
-            suspend fun undo() {
-                val done = library.restoreSongs(ids)
-                playback.refresh(library.tracksById(ids))
-                say(if (done.written > 0) "Put back as it came" else "It could not be put back. Nothing was changed.", selectionUsed = true)
-            }
-            // Only a change that is in a file needs Android's leave to take out again.
-            if (changes.written.isEmpty()) undo() else writeToSongs(changes.written, ifRefused = "Nothing was changed. The song is as it was.") { undo() }
+            library.undoEdits(ids)
+            playback.refresh(library.tracksById(ids))
+            say("Showing the song as its file has it", selectionUsed = true)
         }
     }
 
@@ -549,30 +566,6 @@ class LibraryViewModel(
                 selectionUsed = true,
             )
         }
-    }
-
-    /** Returns to these songs the pictures they had before Mellow changed them. */
-    private suspend fun giveBackPictures(ids: List<String>) {
-        val changes = library.changesFromMellow(ids)
-        if (changes.pictures.isEmpty()) {
-            say(if (ids.size == 1) "It already has the picture it came with" else "They already have the pictures they came with", selectionUsed = true)
-            return
-        }
-        suspend fun giveBack() {
-            val done = library.restoreCoverPicture(changes.pictures)
-            playback.refresh(library.tracksById(changes.pictures))
-            say(
-                message = when (done.written) {
-                    0 -> "The picture could not be put back. Nothing was changed."
-                    1 -> "Put back the picture it came with"
-                    else -> "Put back the pictures ${songs(done.written)} came with"
-                },
-                selectionUsed = true,
-            )
-        }
-        // Only a picture that is in a file needs Android's leave to take out again.
-        val inFiles = changes.pictures intersect changes.written
-        if (inFiles.isEmpty()) giveBack() else writeToSongs(inFiles, ifRefused = "The picture was left as it is.") { giveBack() }
     }
 
     /** The end of a sentence about several songs, for the ones that did not go as the rest did. */

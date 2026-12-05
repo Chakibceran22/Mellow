@@ -106,6 +106,9 @@ interface LibraryRepository {
      * file that cannot be written this way (anything but MP3, for now) keeps the change in
      * Mellow instead, as [rename] and [setCoverPicture] would.
      *
+     * What is written is for good: nothing of what the song said before is kept, so it
+     * cannot be put back. The user is to be told so before this is called.
+     *
      * Call after the user has said yes to [writeRequest] for this track.
      */
     suspend fun writeSongDetails(trackId: String, title: String, artist: String, album: String, pictureUri: String?): SongChanges
@@ -119,22 +122,11 @@ interface LibraryRepository {
     suspend fun writeCoverPicture(trackIds: Collection<String>, pictureUri: String): SongChanges
 
     /**
-     * Gives back to each of these songs the picture it had before its cover was first
-     * changed in Mellow: written back into the file if it was written there, or simply
-     * shown again if the change was only ever kept in Mellow. Songs never changed are left
-     * alone. Needs [writeRequest] for the ones [changesFromMellow] says are written.
+     * Which of these songs wear a change that Mellow keeps over their file, because the
+     * file could not take it. Such a change can be dropped again ([clearCoverPicture],
+     * [undoEdits]); one that was written into a file cannot.
      */
-    suspend fun restoreCoverPicture(trackIds: Collection<String>): SongChanges
-
-    /**
-     * Gives back to each of these songs everything it said about itself before Mellow
-     * first changed it: names and picture. A song whose file was changed comes out exactly
-     * as it was, to the byte. Needs [writeRequest] like [restoreCoverPicture].
-     */
-    suspend fun restoreSongs(trackIds: Collection<String>): SongChanges
-
-    /** Which of these songs have been changed in Mellow, and where the change lives. */
-    suspend fun changesFromMellow(trackIds: Collection<String>): ChangesFromMellow
+    suspend fun editsInMellow(trackIds: Collection<String>): EditsInMellow
 
     /**
      * Songs with work waiting that needs [writeRequest]. Nothing is waiting when
@@ -158,7 +150,7 @@ interface LibraryRepository {
     /** Drops a cover kept in Mellow by [setCoverPicture], so the song's own shows again. */
     suspend fun clearCoverPicture(trackIds: Collection<String>)
 
-    /** Forgets everything Mellow keeps over these tracks' files: names and cover. No file is touched; see [restoreSongs]. */
+    /** Forgets everything Mellow keeps over these tracks' files: names and cover. No file is touched. */
     suspend fun undoEdits(trackIds: Collection<String>)
 
     /**
@@ -184,19 +176,15 @@ interface LibraryRepository {
 }
 
 /**
- * The songs, out of some that were asked about, that have been changed in Mellow.
+ * The songs, out of some that were asked about, with a change that is only kept in Mellow.
  *
- * @property written those whose file holds a change. Going back means writing to the file again.
- * @property kept those with a change that is only kept in Mellow. Going back touches no file.
- * @property pictures those, of either kind, whose cover is one of the things changed.
+ * @property all those with any such change, names or cover.
+ * @property pictures those of them whose cover is one of the things changed.
  */
-data class ChangesFromMellow(
-    val written: Set<String> = emptySet(),
-    val kept: Set<String> = emptySet(),
+data class EditsInMellow(
+    val all: Set<String> = emptySet(),
     val pictures: Set<String> = emptySet(),
-) {
-    val all: Set<String> get() = written + kept
-}
+)
 
 /**
  * Songs with work waiting on the user's leave to write to them.

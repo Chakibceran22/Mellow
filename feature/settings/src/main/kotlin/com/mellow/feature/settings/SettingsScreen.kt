@@ -2,6 +2,12 @@ package com.mellow.feature.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,11 +17,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -27,29 +35,40 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mellow.core.designsystem.component.Button
 import com.mellow.core.designsystem.component.ButtonKind
+import com.mellow.core.designsystem.component.Icon
 import com.mellow.core.designsystem.component.Text
 import com.mellow.core.designsystem.glass.GlassShape
 import com.mellow.core.designsystem.glass.GlassSurface
 import com.mellow.core.designsystem.icon.MellowIcons
+import com.mellow.core.designsystem.theme.MellowMotion
 import com.mellow.core.designsystem.theme.MellowTheme
 import com.mellow.core.model.Appearance
+import com.mellow.core.playback.EqualizerState
 
 /**
  * The Settings tab: the things that are set up once and then left alone, kept off the
- * pages that are used every day. The look of the app first, then the backup.
+ * pages that are used every day. The look of the app first, then its sound, then the backup.
  *
  * It says little. Each part is a heading, one line, and controls whose own words say what
  * they do.
+ *
+ * The equalizer has a page of its own, which does not leave the tab: it slides in over
+ * this one, and its arrow slides it away again. So does the system back button, which is
+ * why whether it is open is the shell's to keep.
  *
  * Like every page it draws no background of its own, and its buttons are glass looking
  * through to the lit room.
  *
  * @param contentPadding room to leave for the status bar above and the floating bars below.
+ * @param equalizerOpen whether the equalizer's page is the one showing.
+ * @param onEqualizerOpen asked to show it (true) or to go back to Settings (false).
  */
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     contentPadding: PaddingValues,
+    equalizerOpen: Boolean,
+    onEqualizerOpen: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -63,16 +82,40 @@ fun SettingsScreen(
         if (chosen != null) viewModel.importBackupFrom(chosen.toString())
     }
 
-    SettingsContent(
-        state = state,
-        contentPadding = contentPadding,
-        onSave = { chooseWhereToSave.launch(viewModel.backupFileName()) },
-        // Any file can be offered: phones disagree about what type a .json file is, and
-        // one that is not a backup is told apart by reading it.
-        onImport = { chooseBackup.launch(arrayOf("*/*")) },
-        onAppearance = viewModel::chooseAppearance,
-        modifier = modifier,
-    )
+    AnimatedContent(
+        targetState = equalizerOpen,
+        modifier = modifier.fillMaxSize(),
+        transitionSpec = {
+            // The equalizer comes in from the right and leaves the way it came.
+            val direction = if (targetState) 1 else -1
+            (fadeIn(MellowMotion.glide()) + slideInHorizontally(MellowMotion.glide()) { direction * it / 6 }) togetherWith
+                (fadeOut(MellowMotion.glide()) + slideOutHorizontally(MellowMotion.glide()) { -direction * it / 6 })
+        },
+        label = "settings",
+    ) { showingEqualizer ->
+        if (showingEqualizer) {
+            EqualizerPage(
+                state = state.equalizer,
+                contentPadding = contentPadding,
+                onBack = { onEqualizerOpen(false) },
+                onEnabled = viewModel::setEqualizerEnabled,
+                onPreset = viewModel::chooseEqualizerPreset,
+                onMoveBand = viewModel::moveEqualizerBand,
+                onSettle = viewModel::settleEqualizer,
+            )
+        } else {
+            SettingsContent(
+                state = state,
+                contentPadding = contentPadding,
+                onSave = { chooseWhereToSave.launch(viewModel.backupFileName()) },
+                // Any file can be offered: phones disagree about what type a .json file is, and
+                // one that is not a backup is told apart by reading it.
+                onImport = { chooseBackup.launch(arrayOf("*/*")) },
+                onAppearance = viewModel::chooseAppearance,
+                onOpenEqualizer = { onEqualizerOpen(true) },
+            )
+        }
+    }
 }
 
 @Composable
@@ -82,6 +125,7 @@ private fun SettingsContent(
     onSave: () -> Unit,
     onImport: () -> Unit,
     onAppearance: (Appearance) -> Unit,
+    onOpenEqualizer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spacing = MellowTheme.spacing
@@ -112,6 +156,13 @@ private fun SettingsContent(
                 )
                 Spacer(Modifier.height(spacing.md))
                 AppearanceChoice(chosen = state.appearance, onChoose = onAppearance)
+            }
+        }
+        item(key = "sound") {
+            Column(gutter.fillMaxWidth().padding(bottom = spacing.xl)) {
+                Text("Sound", style = MellowTheme.type.title, modifier = Modifier.semantics { heading() })
+                Spacer(Modifier.height(spacing.md))
+                EqualizerRow(equalizer = state.equalizer, onClick = onOpenEqualizer)
             }
         }
         item(key = "backup") {
@@ -210,4 +261,43 @@ private fun AppearanceChoice(chosen: Appearance, onChoose: (Appearance) -> Unit)
     }
 }
 
+/**
+ * The way in to the equalizer: one row that says whether it is on and, if it is, which
+ * shape it is giving the sound.
+ */
+@Composable
+private fun EqualizerRow(equalizer: EqualizerState, onClick: () -> Unit) {
+    val colors = MellowTheme.colors
+    GlassSurface(
+        modifier = Modifier.fillMaxWidth().height(RowHeight),
+        shape = GlassShape.Capsule,
+        onClick = onClick,
+        onClickLabel = "Open the equalizer",
+        role = Role.Button,
+        pressScale = 1.03f,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(MellowIcons.Equalizer, contentDescription = null, size = 20.dp)
+            Spacer(Modifier.width(12.dp))
+            Text("Equalizer", style = MellowTheme.type.headline, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(
+                text = when {
+                    !equalizer.available -> "Not on this phone"
+                    !equalizer.enabled -> "Off"
+                    else -> equalizer.preset.title()
+                },
+                style = MellowTheme.type.callout,
+                color = colors.inkMuted,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(MellowIcons.Forward, contentDescription = null, tint = colors.inkFaint, size = 16.dp)
+        }
+    }
+}
+
 private val ChoiceHeight = 46.dp
+private val RowHeight = 56.dp

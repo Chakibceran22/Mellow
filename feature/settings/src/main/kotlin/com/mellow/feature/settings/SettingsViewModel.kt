@@ -11,6 +11,8 @@ import com.mellow.core.data.ImportOutcome
 import com.mellow.core.data.LibraryRepository
 import com.mellow.core.data.PlaylistRepository
 import com.mellow.core.model.Appearance
+import com.mellow.core.playback.EqualizerController
+import com.mellow.core.playback.EqualizerPreset
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,16 +25,18 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /**
- * Settings has two jobs. One is the app's look: light, dark, or whichever the phone is
- * in. The other is keeping what lives only inside the app safe across a reinstall. That
- * is the playlists and whatever the user has edited about their songs. Removing the app
- * removes them; a backup file, saved wherever the user likes, brings them back.
+ * Settings has three jobs. One is the app's look: light, dark, or whichever the phone is
+ * in. One is the sound: the equalizer. The last is keeping what lives only inside the app
+ * safe across a reinstall. That is the playlists and whatever the user has edited about
+ * their songs. Removing the app removes them; a backup file, saved wherever the user
+ * likes, brings them back.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModel(
     private val library: LibraryRepository,
     private val playlists: PlaylistRepository,
     private val appearance: AppearanceRepository,
+    private val equalizer: EqualizerController,
 ) : ViewModel() {
 
     private val progress = MutableStateFlow(Progress())
@@ -41,18 +45,43 @@ class SettingsViewModel(
     private val contents = combine(playlists.revision, library.revision) { _, _ -> }.mapLatest { playlists.backupContents() }
 
     val uiState: StateFlow<SettingsUiState> =
-        combine(contents, progress, appearance.appearance) { contents, progress, appearance ->
+        combine(contents, progress, appearance.appearance, equalizer.state) { contents, progress, appearance, sound ->
             SettingsUiState(
                 appearance = appearance,
+                equalizer = sound,
                 playlistCount = contents.playlists,
                 editedSongCount = contents.songs,
                 working = progress.working,
                 result = progress.result,
             )
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState(appearance = appearance.appearance.value))
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = SettingsUiState(appearance = appearance.appearance.value, equalizer = equalizer.state.value),
+        )
 
     /** The user picked a look. It takes effect at once, on the app and on its widgets. */
     fun chooseAppearance(chosen: Appearance) = appearance.choose(chosen)
+
+    fun setEqualizerEnabled(enabled: Boolean) = equalizer.setEnabled(enabled)
+
+    /** The user picked a shape for the sound. Picking one is asking to hear it, so that turns the equalizer on. */
+    fun chooseEqualizerPreset(preset: EqualizerPreset) {
+        equalizer.setEnabled(true)
+        equalizer.choose(preset)
+    }
+
+    /**
+     * A finger is moving a band, to [level] decibels. Called for every movement, so it
+     * does nothing here but pass it on; like picking a shape, it turns the equalizer on.
+     */
+    fun moveEqualizerBand(band: Int, level: Float) {
+        equalizer.setEnabled(true)
+        equalizer.moveBand(band, level)
+    }
+
+    /** The finger has lifted from the bands. */
+    fun settleEqualizer() = equalizer.settle()
 
     /** What to offer as the backup's name. Dated, so two backups in one folder can be told apart. */
     fun backupFileName(): String = "Mellow backup ${LocalDate.now()}.json"
@@ -127,7 +156,12 @@ class SettingsViewModel(
         private const val NeedsAccess =
             "Mellow has to read your music to match songs to the backup. Allow access to music on Home, then try again."
 
-        fun factory(library: LibraryRepository, playlists: PlaylistRepository, appearance: AppearanceRepository): ViewModelProvider.Factory =
-            viewModelFactory { initializer { SettingsViewModel(library, playlists, appearance) } }
+        fun factory(
+            library: LibraryRepository,
+            playlists: PlaylistRepository,
+            appearance: AppearanceRepository,
+            equalizer: EqualizerController,
+        ): ViewModelProvider.Factory =
+            viewModelFactory { initializer { SettingsViewModel(library, playlists, appearance, equalizer) } }
     }
 }

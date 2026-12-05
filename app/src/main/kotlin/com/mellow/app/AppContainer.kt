@@ -7,6 +7,8 @@ import com.mellow.core.data.PlaylistRepository
 import com.mellow.core.data.device.DeviceLibraryRepository
 import com.mellow.core.data.local.LocalAppearanceRepository
 import com.mellow.core.data.playlist.LocalPlaylistRepository
+import com.mellow.core.playback.DeviceEqualizer
+import com.mellow.core.playback.EqualizerController
 import com.mellow.core.playback.MediaPlaybackController
 import com.mellow.core.playback.PlaybackController
 
@@ -33,6 +35,9 @@ class AppContainer(context: Context) {
     val playlists: PlaylistRepository = LocalPlaylistRepository(context, deviceLibrary)
 
     val playback: PlaybackController = MediaPlaybackController(context)
+
+    /** The shape given to the sound of whatever plays. */
+    val equalizer: EqualizerController = DeviceEqualizer(context)
 
     /** Whether the app is light, dark, or follows the phone. */
     val appearance: AppearanceRepository = LocalAppearanceRepository(context)

@@ -116,7 +116,9 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     val libraryViewModel: LibraryViewModel =
         viewModel(factory = LibraryViewModel.factory(container.library, container.playlists, container.playback))
     val searchViewModel: SearchViewModel = viewModel(factory = SearchViewModel.factory(container.library, container.playback))
-    val settingsViewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(container.library, container.playlists, container.appearance))
+    val settingsViewModel: SettingsViewModel = viewModel(
+        factory = SettingsViewModel.factory(container.library, container.playlists, container.appearance, container.equalizer),
+    )
     val playerViewModel: PlayerViewModel = viewModel(factory = PlayerViewModel.factory(container.playback))
     val player by playerViewModel.uiState.collectAsStateWithLifecycle()
     val library by libraryViewModel.uiState.collectAsStateWithLifecycle()
@@ -140,6 +142,11 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     val scope = rememberCoroutineScope()
     val pager = rememberPagerState(pageCount = { Tab.entries.size })
     val onLibraryPage = pager.currentPage == Tab.Library.ordinal
+    val onSettingsPage = pager.currentPage == Tab.Settings.ordinal
+
+    // The equalizer is a page of its own inside the Settings tab. Whether it is open is
+    // kept here, because the back button below has to be able to close it.
+    var equalizerOpen by rememberSaveable { mutableStateOf(false) }
 
     // The songs picked out by pressing and holding, on whichever page. Every list picks
     // into this one selection, and the bar at the bottom acts on it.
@@ -226,7 +233,7 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     // about the others.
     BackHandler(
         enabled = libraryViewModel.sheet != null || sheetOpen || selection.active ||
-            (onLibraryPage && library.open != null),
+            (onLibraryPage && library.open != null) || (onSettingsPage && equalizerOpen),
     ) {
         when {
             libraryViewModel.sheet != null -> libraryViewModel.dismissSheet()
@@ -234,6 +241,7 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
             sheetOpen && playerViewModel.upNextOpen -> playerViewModel.hideUpNext()
             sheetOpen -> moveSheet(0f)
             selection.active -> selection.clear()
+            onSettingsPage && equalizerOpen -> equalizerOpen = false
             else -> libraryViewModel.closePlaylist()
         }
     }
@@ -291,7 +299,12 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
                                 Tab.Home -> HomeScreen(homeViewModel, selection, pagePadding)
                                 Tab.Library -> LibraryScreen(libraryViewModel, selection, pagePadding)
                                 Tab.Search -> SearchScreen(searchViewModel, selection, searchPadding)
-                                Tab.Settings -> SettingsScreen(settingsViewModel, pagePadding)
+                                Tab.Settings -> SettingsScreen(
+                                    viewModel = settingsViewModel,
+                                    contentPadding = pagePadding,
+                                    equalizerOpen = equalizerOpen,
+                                    onEqualizerOpen = { equalizerOpen = it },
+                                )
                             }
                         }
                     }

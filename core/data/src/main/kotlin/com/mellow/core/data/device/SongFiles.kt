@@ -15,6 +15,7 @@ import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -40,9 +41,9 @@ import kotlin.math.max
  * If the app is killed in the middle of step 4, the note and both copies are still there
  * the next time it runs: [unfinished] lists such songs and [finish] completes them.
  *
- * The first time a song is changed, what it said about itself before is put aside before
- * anything is written, so any part of it, or all of it, can be returned later exactly
- * ([changedParts], [putBack]).
+ * A change is for good. Once a write has gone through, nothing of what the song said
+ * before is kept anywhere: the copies of step 1 and 2 exist only while the write is under
+ * way. Whoever asks for a change is told so before it is made.
  *
  * One song at a time. Every function suspends and does its work off the main thread.
  */
@@ -68,15 +69,20 @@ internal class SongFiles(context: Context) {
     private val context = context.applicationContext
     private val resolver = this.context.contentResolver
     private val work = File(this.context.filesDir, "song-writes")
-    private val originals = File(this.context.filesDir, "song-originals")
     private val oneAtATime = Mutex()
 
-    /** Makes [changes] inside this song. */
+    init {
+        // Earlier versions put aside what a song said before it was first changed, so
+        // that it could be returned. Nothing is kept now, and what was kept is removed.
+        val kept = File(this.context.filesDir, "song-originals")
+        thread(name = "mellow-song-originals", isDaemon = true) { kept.deleteRecursively() }
+    }
+
+    /** Makes [changes] inside this song. They cannot be taken back out. */
     suspend fun write(trackId: Long, changes: Mp3Tag.Changes): Outcome = change(trackId) { current, next ->
         Mp3Tag.writeWithChanges(current, next, changes)
         if (!Mp3Tag.check(current, next, changes)) throw IOException("the copy did not come out as it should")
         if (!readsAsTheSameSong(next, like = current, changes)) throw IOException("Android could not read the copy")
-        stageOriginal(trackId, current)
     }
 
     /**
@@ -96,73 +102,6 @@ internal class SongFiles(context: Context) {
             } catch (_: Exception) {
             }
         }
-    }
-
-    /** True if this song has been changed here and what it said before is kept. Cheap; see [changedParts] for which parts. */
-    fun hasOriginal(trackId: Long): Boolean = originalTag(trackId).exists()
-
-    /**
-     * Which parts of this song are, right now, not what they were before it was first
-     * changed here. Reads the front of the song's file, so not for calling on a whole
-     * library; it is asked about the few songs an edit sheet is open on.
-     */
-    suspend fun changedParts(trackId: Long): Set<Mp3Tag.Part> {
-        if (!hasOriginal(trackId)) return emptySet()
-        return withContext(Dispatchers.IO) {
-            try {
-                val then = originalTag(trackId).readBytes()
-                val now = resolver.openInputStream(address(trackId))?.use { input ->
-                    val head = ByteArray(TagHeader)
-                    if (input.readNBytesInto(head) < TagHeader) return@use ByteArray(0)
-                    val whole = ByteArray(Mp3Tag.frontLength(head))
-                    if (whole.isEmpty()) return@use whole
-                    head.copyInto(whole)
-                    if (input.readNBytesInto(whole, TagHeader) < whole.size) throw IOException("the tag is cut short")
-                    whole
-                } ?: return@withContext emptySet()
-                Mp3Tag.differing(now, then)
-            } catch (_: Mp3Tag.Unsupported) {
-                emptySet()
-            } catch (_: IOException) {
-                emptySet()
-            } catch (_: SecurityException) {
-                emptySet()
-            }
-        }
-    }
-
-    /**
-     * Returns [parts] of this song to what they were before it was first changed here.
-     * When that is everything that differs, the file comes out exactly as it was, to the
-     * byte, and what was kept of it is let go.
-     */
-    suspend fun putBack(trackId: Long, parts: Set<Mp3Tag.Part>): Outcome {
-        if (!hasOriginal(trackId)) return Outcome.NotSupported
-        var whole = false
-        val outcome = change(trackId) { current, next ->
-            // Only into the song it was taken from. Ids can come to mean another file.
-            val print = originalPrint(trackId).takeIf(File::exists)?.readText()?.trim()
-            if (print != null && print != Mp3Tag.soundPrint(current) && print != Mp3Tag.soundPrint(current, withTail = true)) {
-                throw Mp3Tag.Unsupported("not the song this was kept from")
-            }
-            val now = Mp3Tag.keep(current)
-            // An original kept before the old tag at the end was looked after has none
-            // put aside. Nothing then had touched it, so the one on the file is it.
-            val tail = originalTail(trackId).takeIf(File::exists)?.readBytes()?.takeIf { it.isNotEmpty() }
-            val original = Mp3Tag.Kept(originalTag(trackId).readBytes(), if (originalTail(trackId).exists()) tail else now.tail)
-
-            whole = Mp3Tag.differing(now.front, original.front).all { it in parts }
-            if (whole) Mp3Tag.writeAsItWas(current, next, original) else Mp3Tag.writeWithParts(current, next, original, parts)
-            if (Mp3Tag.soundPrint(current) != Mp3Tag.soundPrint(next)) throw IOException("the sound changed")
-            if (!readsAsTheSameSong(next, like = current, changes = null)) throw IOException("Android could not read the copy")
-        }
-        // Returned whole, or no longer returnable: either way it is not kept any more.
-        if ((outcome == Outcome.Written && whole) || outcome == Outcome.NotSupported || outcome == Outcome.CannotRead) {
-            originalTag(trackId).delete()
-            originalTail(trackId).delete()
-            originalPrint(trackId).delete()
-        }
-        return outcome
     }
 
     /** Songs a write to which was cut short, by the app being killed. They may not be whole until [finish] is run. */
@@ -199,18 +138,14 @@ internal class SongFiles(context: Context) {
                 } catch (_: Mp3Tag.Unsupported) {
                     return@withContext Outcome.NotSupported
                 }
-                val outcome = replace(trackId, song, with = next, fallback = current)
-                if (outcome == Outcome.Written) keepStagedOriginal(trackId)
-                outcome
+                replace(trackId, song, with = next, fallback = current)
             } catch (_: IOException) {
                 Outcome.Failed
             } finally {
-                // While a journal stands, the copies are what the song can be mended from,
-                // and the original set aside for it has to wait with them.
+                // While a journal stands, the copies are what the song can be mended from.
                 if (!journal(trackId).exists()) {
                     current.delete()
                     next.delete()
-                    dropStagedOriginal(trackId)
                 }
             }
         }
@@ -270,7 +205,6 @@ internal class SongFiles(context: Context) {
             val print = lines.getOrNull(1)
             // The write itself may have finished, and only the tidying up been lost.
             if (length != null && print != null && holds(song, length, print)) {
-                keepStagedOriginal(trackId)
                 tidy()
                 return Outcome.Written
             }
@@ -286,9 +220,6 @@ internal class SongFiles(context: Context) {
             }
             send(from, song)
             if (!holds(song, from.length(), print(from))) return Outcome.Failed
-            // Gone forward, the song has its change and the original is worth keeping.
-            // Gone back, it is as it was and there is nothing to keep.
-            if (from === next) keepStagedOriginal(trackId) else dropStagedOriginal(trackId)
             tidy()
             Outcome.Written
         } catch (_: SecurityException) {
@@ -301,64 +232,6 @@ internal class SongFiles(context: Context) {
             Outcome.Failed
         }
     }
-
-    // ── What the song said before, kept so it can be returned ───────────────
-
-    /**
-     * Sets aside both of [current]'s tags, before the song is written to, unless they are
-     * kept already (what is kept is what the song came with, not what it was last given).
-     * It only counts as kept once the write has gone through: see [keepStagedOriginal].
-     */
-    private fun stageOriginal(trackId: Long, current: File) {
-        if (hasOriginal(trackId)) {
-            val print = originalPrint(trackId).takeIf(File::exists)?.readText()?.trim()
-            if (originalTail(trackId).exists()) {
-                // Kept already, and from this very song: nothing to do.
-                if (print == null || print == Mp3Tag.soundPrint(current)) return
-            } else if (print == null || print == Mp3Tag.soundPrint(current, withTail = true)) {
-                // Kept by an earlier version of this, which neither put the old tag at the
-                // end aside nor left it out of the fingerprint. Nothing has touched that
-                // tag until now, so the one on the file is still the song's own: both are
-                // brought up to date here, before a name can change it.
-                writeWhole(originalPrint(trackId), Mp3Tag.soundPrint(current).toByteArray())
-                writeWhole(originalTail(trackId), Mp3Tag.keep(current).tail ?: ByteArray(0))
-                return
-            }
-            // What is kept under this id came from some other file that once had it. It
-            // is of no use to this song, which is about to need an original of its own.
-            originalTag(trackId).delete()
-            originalTail(trackId).delete()
-            originalPrint(trackId).delete()
-        }
-        originals.mkdirs()
-        val kept = Mp3Tag.keep(current)
-        writeWhole(staged(originalPrint(trackId)), Mp3Tag.soundPrint(current).toByteArray())
-        // Written even when there is none, empty: that is how "had no old tag" is told from "not recorded".
-        writeWhole(staged(originalTail(trackId)), kept.tail ?: ByteArray(0))
-        writeWhole(staged(originalTag(trackId)), kept.front)
-    }
-
-    private fun keepStagedOriginal(trackId: Long) {
-        if (!staged(originalTag(trackId)).exists()) return
-        staged(originalPrint(trackId)).renameTo(originalPrint(trackId))
-        staged(originalTail(trackId)).renameTo(originalTail(trackId))
-        // The tag last: its presence is what says an original is kept.
-        staged(originalTag(trackId)).renameTo(originalTag(trackId))
-    }
-
-    private fun dropStagedOriginal(trackId: Long) {
-        staged(originalTag(trackId)).delete()
-        staged(originalTail(trackId)).delete()
-        staged(originalPrint(trackId)).delete()
-    }
-
-    private fun originalTag(trackId: Long) = File(originals, "$trackId.tag")
-
-    private fun originalTail(trackId: Long) = File(originals, "$trackId.tail")
-
-    private fun originalPrint(trackId: Long) = File(originals, "$trackId.print")
-
-    private fun staged(file: File) = File(file.parentFile, file.name + ".staged")
 
     // ── Reading and writing files ───────────────────────────────────────────
 
@@ -429,17 +302,6 @@ internal class SongFiles(context: Context) {
 
     private fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }
 
-    /** Fills [into] from [from] on, as far as the stream goes. Returns how far it is filled. */
-    private fun java.io.InputStream.readNBytesInto(into: ByteArray, from: Int = 0): Int {
-        var at = from
-        while (at < into.size) {
-            val count = read(into, at, into.size - at)
-            if (count < 0) break
-            at += count
-        }
-        return at
-    }
-
     /** Writes a small file so that it is either all there or not there: to one side first, then moved into place. */
     private fun writeWhole(file: File, content: ByteArray) {
         val aside = File(file.parentFile, file.name + ".part")
@@ -498,7 +360,6 @@ internal class SongFiles(context: Context) {
         const val CurrentSuffix = ".orig"
         const val NextSuffix = ".new"
         const val Chunk = 64 * 1024
-        const val TagHeader = 10
         const val DurationSlackMs = 1_500L
     }
 }

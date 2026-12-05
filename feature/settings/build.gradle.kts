@@ -30,6 +30,8 @@ dependencies {
     api(project(":core:designsystem"))
     implementation(project(":core:model"))
     implementation(project(":core:data"))
+    // The equalizer, which lives with the player.
+    implementation(project(":core:playback"))
 
     // Opening the system file dialogs to save and choose a backup.
     implementation(libs.androidx.activity.compose)

@@ -2,11 +2,14 @@ package com.mellow.feature.settings
 
 import androidx.compose.runtime.Immutable
 import com.mellow.core.model.Appearance
+import com.mellow.core.playback.EqualizerState
 
 @Immutable
 data class SettingsUiState(
     /** The look that is chosen: light, dark, or whichever the phone is in. */
     val appearance: Appearance = Appearance.Automatic,
+    /** The equalizer as it is set: on or off, its shape, and the bands this phone has. */
+    val equalizer: EqualizerState = EqualizerState(),
     /** How many playlists there are to back up. Null until counted. */
     val playlistCount: Int? = null,
     /** How many songs carry edits (a changed name or cover), which a backup also saves. */

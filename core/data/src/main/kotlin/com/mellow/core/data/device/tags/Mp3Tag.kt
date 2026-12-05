@@ -51,16 +51,6 @@ internal object Mp3Tag {
         val isNothing: Boolean get() = !changesNames && picture == null
     }
 
-    /** A part of what a song says about itself, for taking that part back from an earlier copy. */
-    enum class Part { Names, Picture }
-
-    /**
-     * The two tags of a file exactly as they were: the one at the front, whole, and the
-     * old one at the end if there is one. Enough to put either part of the song back, or
-     * with [writeAsItWas] the whole file.
-     */
-    class Kept(val front: ByteArray, val tail: ByteArray?)
-
     /**
      * Writes to [target] a copy of [source] with [changes] made.
      *
@@ -80,92 +70,15 @@ internal object Mp3Tag {
     }
 
     /**
-     * Writes to [target] a copy of [source] with [parts] of it as they are in [original],
-     * and the rest as it is now. A part the original did not have (a song that came with
-     * no picture) is taken out.
-     */
-    @Throws(Unsupported::class, IOException::class)
-    fun writeWithParts(source: File, target: File, original: Kept, parts: Set<Part>) {
-        RandomAccessFile(source, "r").use { input ->
-            val tag = read(input)
-            val was = parse(original.front)
-            val version = if (tag.version == 0) NewTagVersion else tag.version
-            // Frames can only be carried between tags of one kind.
-            if (was.version != 0 && was.version != version) throw Unsupported("the tag is of another version than the one kept")
-
-            val replace = LinkedHashMap<String, List<ByteArray>>()
-            val names = parts.flatMap { if (it == Part.Names) NameFrames else listOf(PictureFrame) }
-            for (name in names) replace[name] = was.frames.filter { it.name == name }.map(was::bytes)
-
-            val tail = when {
-                tag.tail == null -> null
-                Part.Names in parts && original.tail != null -> original.tail
-                else -> tag.tail
-            }
-            write(input, tag, version, replace, tail, target)
-        }
-    }
-
-    /** Writes to [target] the sound of [source] between the two tags of [original]: the file exactly as it was. */
-    @Throws(Unsupported::class, IOException::class)
-    fun writeAsItWas(source: File, target: File, original: Kept) {
-        RandomAccessFile(source, "r").use { input ->
-            val tag = read(input)
-            target.outputStream().buffered(Chunk).use { out ->
-                out.write(original.front)
-                copy(input, tag.soundStart, tag.soundEnd, out)
-                original.tail?.let(out::write)
-            }
-        }
-        // What was handed over has to be something this code would accept.
-        RandomAccessFile(target, "r").use { read(it) }
-    }
-
-    /** Both tags of [file], exactly as they are. */
-    @Throws(Unsupported::class, IOException::class)
-    fun keep(file: File): Kept = RandomAccessFile(file, "r").use { input ->
-        val tag = read(input)
-        val front = ByteArray(tag.soundStart.toInt())
-        input.seek(0)
-        input.readFully(front)
-        Kept(front, tag.tail)
-    }
-
-    /**
-     * Which parts of a song differ between two readings of its front tag: its names, if
-     * the title, artist or album frames are not the same, and its picture likewise.
-     */
-    @Throws(Unsupported::class)
-    fun differing(now: ByteArray, then: ByteArray): Set<Part> {
-        val a = parse(now)
-        val b = parse(then)
-        fun same(names: List<String>): Boolean {
-            val x = a.frames.filter { it.name in names }.map(a::bytes)
-            val y = b.frames.filter { it.name in names }.map(b::bytes)
-            return x.size == y.size && x.indices.all { x[it].contentEquals(y[it]) }
-        }
-        return buildSet {
-            if (!same(NameFrames)) add(Part.Names)
-            if (!same(listOf(PictureFrame))) add(Part.Picture)
-        }
-    }
-
-    /** How long the front tag is that begins with these ten bytes, header included. Zero if they do not begin a tag. */
-    @Throws(Unsupported::class)
-    fun frontLength(head: ByteArray): Int = if (head.size >= HeaderSize && startsTag(head)) HeaderSize + sizeOf(head) else 0
-
-    /**
      * A fingerprint of the sound in [file], both tags left out. Two files with the same
      * one play the same.
-     *
-     * @param withTail count the old tag at the end as sound, as an earlier version of this did.
      */
     @Throws(Unsupported::class, IOException::class)
-    fun soundPrint(file: File, withTail: Boolean = false): String = RandomAccessFile(file, "r").use { input ->
+    fun soundPrint(file: File): String = RandomAccessFile(file, "r").use { input ->
         val tag = read(input)
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(Chunk)
-        var left = (if (withTail) input.length() else tag.soundEnd) - tag.soundStart
+        var left = tag.soundEnd - tag.soundStart
         input.seek(tag.soundStart)
         while (left > 0) {
             val count = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
@@ -468,7 +381,6 @@ internal object Mp3Tag {
     private const val ArtistFrame = "TPE1"
     private const val AlbumFrame = "TALB"
     private const val PictureFrame = "APIC"
-    private val NameFrames = listOf(TitleFrame, ArtistFrame, AlbumFrame)
 
     private const val HeaderSize = 10
     private const val FrontCover: Byte = 3

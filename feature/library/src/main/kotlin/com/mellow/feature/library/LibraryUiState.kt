@@ -77,12 +77,13 @@ sealed interface LibrarySheet {
  * The songs being edited, read when the sheet opens.
  *
  * @property tracks as they are shown now, in the order they were picked.
- * @property asFiled the same songs as their files describe them, for showing what an edit
- *   changed and for putting it back.
+ * @property asFiled the same songs as their files describe them, for showing what a
+ *   change kept in Mellow is covering up.
  * @property albumMates for one song: how many other songs share its album.
- * @property pictureFromMellow those of them whose cover was given to them in Mellow, in
- *   the file or out of it, and so have an earlier picture to go back to.
- * @property changedInMellow those of them that Mellow has changed in any way, names or cover.
+ * @property pictureFromMellow those of them wearing a cover that Mellow keeps over their
+ *   file. It can be dropped, and the file's own shows again.
+ * @property changedInMellow those of them with anything, names or cover, that Mellow keeps
+ *   over their file. What was written into a file is not among these: that is for good.
  */
 @Immutable
 data class EditingSongs(
@@ -97,10 +98,10 @@ data class EditingSongs(
 
     private val filedById = asFiled.associateBy(Track::id)
 
-    /** True if any of them wears a picture chosen in Mellow instead of the one it came with. */
+    /** True if any of them wears a cover that Mellow keeps over its file, hiding the file's own. */
     val anyOwnPicture: Boolean = tracks.any { it.id in pictureFromMellow }
 
-    /** True if anything at all about any of them has been changed in Mellow, and so can be undone. */
+    /** True if Mellow keeps anything over any of their files, which is all that can be undone. */
     val anyEdited: Boolean = tracks.any { it.id in changedInMellow }
 
     /** The albums they come from, each once. */
@@ -113,7 +114,7 @@ data class EditingSongs(
 sealed interface PictureChange {
     data object Keep : PictureChange
 
-    /** Back to the cover that comes with its album. */
+    /** Drop the cover Mellow keeps over the song, so the one in its file shows again. */
     data object UseItsOwn : PictureChange
 
     /** A picture from the phone, as handed over by the system's picker. */

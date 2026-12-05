@@ -69,6 +69,16 @@ class PlaybackService : MediaSessionService() {
             },
         )
 
+        // The equalizer works on the player's audio session. The player is only given
+        // one a moment after it is built, and says so when it has it.
+        SoundEqualizer.start(this)
+        SoundEqualizer.attach(player.audioSessionId)
+        player.addListener(
+            object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) = SoundEqualizer.attach(audioSessionId)
+            },
+        )
+
         session = MediaSession.Builder(this, player)
             .setCallback(DeviceAudioOnly())
             .setBitmapLoader(CacheBitmapLoader(MarkWhenNoCover(this, DataSourceBitmapLoader(this))))
@@ -80,6 +90,11 @@ class PlaybackService : MediaSessionService() {
                 setSmallIcon(R.drawable.ic_stat_mellow)
             },
         )
+        // A stopped player shows no notification. Taking the player card off the shade is
+        // a "stop" from the system, and left to itself Media3 answers any stop by putting
+        // the notification straight back, for a player that is stopped but still has
+        // music. The card then came back once and had to be taken off a second time.
+        setShowNotificationForIdlePlayer(MediaSessionService.SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -95,6 +110,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        // The effect belongs to the player's audio session, and goes when the player does.
+        SoundEqualizer.detach()
         session?.run {
             player.release()
             release()

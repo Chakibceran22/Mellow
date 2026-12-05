@@ -8,9 +8,11 @@ import com.adamglin.phosphoricons.Regular
 import com.adamglin.phosphoricons.bold.ArrowsClockwise
 import com.adamglin.phosphoricons.bold.CaretDown
 import com.adamglin.phosphoricons.bold.CaretLeft
+import com.adamglin.phosphoricons.bold.CaretRight
 import com.adamglin.phosphoricons.bold.Check
 import com.adamglin.phosphoricons.bold.DotsSixVertical
 import com.adamglin.phosphoricons.bold.DotsThree
+import com.adamglin.phosphoricons.bold.Faders
 import com.adamglin.phosphoricons.bold.FloppyDisk
 import com.adamglin.phosphoricons.bold.FolderOpen
 import com.adamglin.phosphoricons.bold.Image
@@ -74,6 +76,9 @@ object MellowIcons {
 
     val Back: ImageVector get() = PhosphorIcons.Bold.CaretLeft
 
+    /** At the end of a row that opens a page of its own. */
+    val Forward: ImageVector get() = PhosphorIcons.Bold.CaretRight
+
     /** Makes something new. */
     val Add: ImageVector get() = PhosphorIcons.Bold.Plus
 
@@ -110,6 +115,9 @@ object MellowIcons {
 
     /** A picture: changing a cover, or choosing one from the gallery. */
     val Picture: ImageVector get() = PhosphorIcons.Bold.Image
+
+    /** The equalizer: the faders that shape the sound. */
+    val Equalizer: ImageVector get() = PhosphorIcons.Bold.Faders
 
     /** Looks again for what is on the phone. */
     val Reload: ImageVector get() = PhosphorIcons.Bold.ArrowsClockwise
