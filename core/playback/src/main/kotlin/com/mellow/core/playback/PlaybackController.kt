@@ -32,14 +32,29 @@ object QueueSource {
     /** The list of every song on the phone. */
     const val Library = "library"
 
-    fun album(albumId: String) = "album:$albumId"
+    fun album(albumId: String) = AlbumPrefix + albumId
 
-    fun artist(artistId: String) = "artist:$artistId"
+    fun artist(artistId: String) = ArtistPrefix + artistId
 
-    fun playlist(playlistId: String) = "playlist:$playlistId"
+    fun playlist(playlistId: String) = PlaylistPrefix + playlistId
 
     /** Nothing was playing and the user queued some songs: the queue is all there is. */
     const val Queue = "queue"
+
+    /** The id of the album [source] names, as [album] made it. Null if it names anything else. */
+    fun albumOf(source: String): String? = source.idAfter(AlbumPrefix)
+
+    /** The id of the artist [source] names, as [artist] made it. Null if it names anything else. */
+    fun artistOf(source: String): String? = source.idAfter(ArtistPrefix)
+
+    /** The id of the playlist [source] names, as [playlist] made it. Null if it names anything else. */
+    fun playlistOf(source: String): String? = source.idAfter(PlaylistPrefix)
+
+    private fun String.idAfter(prefix: String): String? = if (length > prefix.length && startsWith(prefix)) substring(prefix.length) else null
+
+    private const val AlbumPrefix = "album:"
+    private const val ArtistPrefix = "artist:"
+    private const val PlaylistPrefix = "playlist:"
 }
 
 /**
@@ -71,10 +86,31 @@ data class UpNext(
 const val SpectrumBands = 24
 
 /**
- * Supplies the rest of a long queue a page at a time. Given how many tracks the queue
- * already holds, it returns the next few, or none once there are no more.
+ * Reads a list a page at a time. Given how far into the list to begin, counted in tracks
+ * from its start, it returns the next few from there in the list's own order, or none when
+ * the list has none that far in.
+ *
+ * It is asked for the same stretch more than once, and for stretches that overlap: after
+ * the app has been closed the player finds its place in the list again by reading a little
+ * of what it already has. The list is read afresh each time, as it stands then.
  */
-typealias QueueTail = suspend (loaded: Int) -> List<Track>
+typealias QueueTail = suspend (offset: Int) -> List<Track>
+
+/**
+ * Finds a list again from nothing but its name.
+ *
+ * This is what lets a long list play through to its end: the player is handed the part of
+ * it that has been read, and reads the rest itself as it gets there. It is also what lets
+ * it carry on after the app has been closed. A name can be written down and read back; the
+ * list itself, thousands of tracks long, is not.
+ */
+fun interface QueueTails {
+    /**
+     * How to read the list [source] names, a [QueueSource] name, from any point in it.
+     * Null for a name no list can be read from: the user's own queue, or one not known.
+     */
+    fun of(source: String): QueueTail?
+}
 
 /**
  * The app's remote control for playback.
@@ -138,9 +174,13 @@ interface PlaybackController {
      * when playing in order, a track picked at random when shuffle is on. That is what a
      * "play this list" button wants; a tap on one particular track wants its index.
      *
-     * When [queue] is only the loaded part of a longer list, pass [tail]: the player asks
-     * it for more as it nears the end of what it has, so the whole list plays through
-     * without ever being read in one go.
+     * [queue] need not be all of a long list. When [source] names the list, the player
+     * reads the rest by that name as it nears the end of what it has (see [QueueTails]), so
+     * the whole list plays through without ever being read in one go, and still does after
+     * the app has been closed and opened again. For that to hold, [queue] must be the list
+     * [source] names from its very start and in its own order, as far as it goes: its
+     * first page, its first few pages, or all of it. A selection out of a list, or a list
+     * in some other order, is given no [source].
      *
      * Whatever the user has queued themselves stays queued: it plays after the track this
      * starts on, and the new list carries on after that.
@@ -149,7 +189,7 @@ interface PlaybackController {
      *   back in [PlaybackState.source] for as long as this queue plays.
      * @param sourceLabel what that list is called, for showing what is coming up ("Night Bus").
      */
-    fun play(queue: List<Track>, startIndex: Int? = 0, tail: QueueTail? = null, source: String? = null, sourceLabel: String? = null)
+    fun play(queue: List<Track>, startIndex: Int? = 0, source: String? = null, sourceLabel: String? = null)
 
     /**
      * Puts these tracks at the front of the user's queue, in this order: the first of them

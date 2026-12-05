@@ -184,9 +184,9 @@ class HomeViewModel(
     /**
      * Tapping the track that is already on pauses or resumes it; any other starts it.
      *
-     * The queue is the list as far as it has been read, and the player is told where the
-     * rest comes from, so the music carries on past the last row on screen without the
-     * whole library ever being queued at once.
+     * The queue is the list as far as it has been read. The player knows the list by its
+     * name and reads the rest itself, so the music carries on past the last row on screen
+     * without the whole library ever being queued at once.
      */
     fun onTrackClick(trackId: String) {
         if (playback.state.value.trackId == trackId) {
@@ -199,7 +199,6 @@ class HomeViewModel(
             playback.play(
                 queue = loaded,
                 startIndex = index,
-                tail = { already -> library.tracks(offset = already, limit = TrackPage) },
                 source = QueueSource.Library,
                 sourceLabel = "all your songs",
             )
@@ -251,7 +250,6 @@ class HomeViewModel(
                     playback.play(
                         queue = first,
                         startIndex = 0,
-                        tail = { already -> playlists.tracks(playlistId, offset = already, limit = TrackPage) },
                         source = source,
                         sourceLabel = name,
                     )

@@ -62,8 +62,18 @@ import kotlin.random.Random
  * when the player does start it is handed the same list at the same spot. It is handed it
  * unopened. No file is touched and nothing appears among the phone's notifications until
  * the user asks for the music.
+ *
+ * A long list is never held whole. The player is handed the part of it that has been
+ * read, and the rest is read as it gets there, by the list's name ([QueueTails]). The name
+ * is written down with everything else, and what is written down of the list itself is
+ * only the stretch around where it had got to. So after the app has been closed the
+ * reading is taken up again from the name: in the list's own order, from where that
+ * stretch leaves off; shuffled, from the top, passing over what the player already holds
+ * and what had been played.
+ *
+ * @param tails how to read a list from its name. See [QueueTails].
  */
-class MediaPlaybackController(context: Context) : PlaybackController {
+class MediaPlaybackController(context: Context, private val tails: QueueTails) : PlaybackController {
 
     private val context = context.applicationContext
     private var connecting: ListenableFuture<MediaController>? = null
@@ -80,7 +90,7 @@ class MediaPlaybackController(context: Context) : PlaybackController {
     /** Lives as long as the process, like the controller itself. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** Where the rest of the current queue comes from. Null when the queue is already whole. */
+    /** Reads the rest of the list that is on. Null when there is no more of it, or it has no name to be read by. */
     private var feed: Feed? = null
 
     /** Which list the current queue was started from. The player itself has no notion of this. */
@@ -96,6 +106,33 @@ class MediaPlaybackController(context: Context) : PlaybackController {
      * list is to carry on from.
      */
     private var lastPlace = -1
+
+    /**
+     * The player may hold only part of what has been read of the list that is on: it was
+     * put back from what was written down, which is the stretch around where it had got
+     * to and no more. The list's own order cannot then be had by sorting what the player
+     * holds, nor a shuffle of the whole list by shuffling it. Both go back to the list
+     * itself: see [setShuffle]. And the list is from then on being read a second time,
+     * which what is taken from each page has to allow for: see [heldBy].
+     *
+     * It stops being so when the end of the list is reached and what the player lacks is
+     * put in: see [fillIn].
+     */
+    private var partial = false
+
+    /**
+     * For a shuffled list: the tracks that have been played and that the player no longer
+     * holds, by id. What it does hold says the rest. Only a list that was put back from
+     * what was written down has any: see [SavedSession.heard].
+     */
+    private val heard = HashSet<String>()
+
+    /**
+     * Counts the lists that have been put on. Something that waits (a press held back
+     * until a reading is done) looks at it again afterwards, to tell whether the list it
+     * was waiting on is still the one that is on.
+     */
+    private var listsPutOn = 0
 
     /** Gives each track the user queues a number of its own. Starts from the clock so that numbers from an earlier run are not handed out again. */
     private var lastQueued = System.currentTimeMillis()
@@ -226,6 +263,14 @@ class MediaPlaybackController(context: Context) : PlaybackController {
                     connected.addListener(listener)
                     publish(connected)
                     publishUpNext(connected)
+                    // The list was put back before anyone was listening for it, so nothing
+                    // has asked whether it is nearly out. That is asked here, the once, and
+                    // before whatever was waiting: a press that came with the connection
+                    // then finds the reading under way, and can wait for it. See [startOver].
+                    // Not for a shuffled list: finding what is left of one can mean going
+                    // through all of it, which is not done for an app that was only opened.
+                    // It is read when it starts to play. See [topUp].
+                    if (!shuffle) topUpIfLow(connected)
                     while (pending.isNotEmpty()) pending.removeFirst().invoke(connected)
                 }
             },
@@ -257,7 +302,56 @@ class MediaPlaybackController(context: Context) : PlaybackController {
         // Numbers given out from now on must be new ones, even if the clock has been put back.
         lastQueued = maxOf(lastQueued, here.items.maxOf(SavedItem::queued))
         putBackFinished = here.finished
+        // The list goes back as it stood. Should the setting say otherwise (it was changed
+        // in the last moment before the app went, after this was written), the setting
+        // gives way: everything here counts on the two agreeing.
+        val stood = here.shuffled
+        if (stood != null && stood != shuffle) {
+            shuffle = stood
+            settings.edit().putBoolean(KeyShuffle, stood).apply()
+        }
+        partial = true
+        listsPutOn++
+        heard.clear()
+        if (shuffle) heard += here.heard
+        // The rest of the list is found again by its name. Shuffled, it is read from the
+        // top: what the player is handed here and what had been played are passed over,
+        // and what remains is every track still owed. In its own order it is read on
+        // from the last of its tracks that is handed back.
+        val list = here.source?.let { tails.of(it) }
+        feed = if (list == null) {
+            null
+        } else if (shuffle) {
+            Feed(list, loaded = 0)
+        } else {
+            val last = here.items.filter { it.queued == 0L && it.place != Int.MAX_VALUE }.maxByOrNull(SavedItem::place)
+            val place = last?.place ?: here.lastPlace.takeIf { it != Int.MAX_VALUE } ?: -1
+            readingOnAfter(list, last?.track?.id, next = place + 1)
+        }
         player.setMediaItems(here.items.map { it.track.toMediaItem(place = it.place, queued = it.queued) }, here.index, here.positionMs)
+    }
+
+    /**
+     * A reading of [list] in its own order, to carry on after the last of its tracks the
+     * player holds.
+     *
+     * It begins a little before where that track stood, which is where it nearly always
+     * still is: one page then finds it. What happens when it is not there is in [readOn].
+     *
+     * @param last that track, by id. Null when the player holds none of the list's tracks
+     *   to go by, and there is only the place.
+     * @param next the place the list is to carry on from, as the player's tracks are numbered.
+     * @param drift how far that numbering is known to stand from the list as it is now.
+     */
+    private fun readingOnAfter(list: QueueTail, last: String?, next: Int, drift: Int = 0): Feed {
+        val at = (next - drift).coerceAtLeast(0)
+        val feed = if (last == null) {
+            Feed(list, loaded = at)
+        } else {
+            Feed(list, loaded = (at - ResumeOverlap).coerceAtLeast(0), after = last, byPlace = at)
+        }
+        feed.drift = drift
+        return feed
     }
 
     /**
@@ -300,6 +394,16 @@ class MediaPlaybackController(context: Context) : PlaybackController {
             items += SavedItem(track, item.place(), item.queued())
         }
         if (items.isEmpty()) return null
+        // In a shuffled list, what stands before the part that is kept has been played.
+        // Its tracks are remembered by id alone, with those remembered already: enough to
+        // keep them from being dealt again when the rest of the list is read.
+        val played: List<String> = if (shuffle) {
+            val ids = HashSet<String>(heard)
+            for (at in 0 until from) ids += player.getMediaItemAt(at).mediaId
+            ArrayList<String>(ids)
+        } else {
+            emptyList()
+        }
         return SavedSession(
             items = items,
             index = if (index < 0) items.lastIndex else index,
@@ -308,6 +412,8 @@ class MediaPlaybackController(context: Context) : PlaybackController {
             sourceLabel = sourceLabel,
             lastPlace = lastPlace,
             finished = atTheEnd(player),
+            shuffled = shuffle,
+            heard = played,
         )
     }
 
@@ -348,15 +454,20 @@ class MediaPlaybackController(context: Context) : PlaybackController {
         player.play()
     }
 
-    override fun play(queue: List<Track>, startIndex: Int?, tail: QueueTail?, source: String?, sourceLabel: String?) {
+    override fun play(queue: List<Track>, startIndex: Int?, source: String?, sourceLabel: String?) {
         if (queue.isEmpty()) return
         send { player ->
             // Said here and not before: a player still starting up is first handed the
             // session that was on last time, and that would put its source over this one.
             this@MediaPlaybackController.source = source
             this@MediaPlaybackController.sourceLabel = sourceLabel
-            // A new queue: whatever was feeding the old one is done, even mid-request.
-            feed = tail?.let { Feed(it, loaded = queue.size) }
+            // A new queue: whatever was feeding the old one is done, even mid-request. If
+            // this one's name says where it comes from, it is read on from the end of what
+            // was handed over. A list handed over whole finds nothing there, the once.
+            feed = source?.let { tails.of(it) }?.let { Feed(it, loaded = queue.size) }
+            partial = false
+            listsPutOn++
+            heard.clear()
             lastPlace = -1
             val items = queue.mapIndexed { place, track -> track.toMediaItem(place = place) }
             val start = startIndex?.coerceIn(0, queue.lastIndex) ?: if (shuffle) Random.nextInt(queue.size) else 0
@@ -388,6 +499,9 @@ class MediaPlaybackController(context: Context) : PlaybackController {
                 source = QueueSource.Queue
                 sourceLabel = null
                 feed = null
+                partial = false
+                listsPutOn++
+                heard.clear()
                 player.setMediaItems(wanted.map { it.toMediaItem(queued = ++lastQueued) }, 0, 0L)
                 player.prepare()
                 player.play()
@@ -474,10 +588,19 @@ class MediaPlaybackController(context: Context) : PlaybackController {
      * Turns shuffle on or off by putting what is still to come in order: a random one, or
      * the list's own. The track that is on is never touched, so the music does not stop,
      * and the user's queue stays where it is, straight after it.
+     *
+     * When the player holds all that has been read of the list, that is a matter of
+     * putting what it holds in order. When it holds only part ([partial]), what it holds
+     * is put in order all the same, and the list is read again for the rest: from the
+     * top for a shuffle, which is of every track in the list, and from the track that is
+     * on for the list's own order.
      */
     private fun setShuffle(player: Player, on: Boolean) {
         shuffle = on
         settings.edit().putBoolean(KeyShuffle, on).apply()
+        // Either way it is a new deal: shuffled, everything is to come again, and in
+        // order nothing is passed over for having been played.
+        heard.clear()
         val current = player.currentMediaItemIndex
         val count = player.mediaItemCount
         if (current < 0 || count == 0) return
@@ -487,20 +610,51 @@ class MediaPlaybackController(context: Context) : PlaybackController {
         // Every track of the list that was put on, bar the one playing: the ones already
         // heard as much as the ones to come. Tracks the user queued and has heard are let go.
         val others = all.filterIndexed { index, item -> index != current && item.queued() == 0L }
+        // The list itself, to be read again: only when the player holds part of it.
+        val list = if (partial) source?.let { tails.of(it) } else null
 
         if (on) {
             // All of them are to come, in a random order.
             player.replaceMediaItems(current + 1 + queuedCount, count, others.shuffled())
             if (current > 0) player.removeMediaItems(0, current)
+            // And all the tracks the player does not hold: the list is read from the top,
+            // and whatever of it is not here is mixed in as it comes.
+            if (list != null) feed = Feed(list, loaded = 0)
         } else {
             // Back around the track that is on: what stands before it in the list goes
             // before it, what stands after goes after. If one of the user's own songs
             // is on, the list carries on from the last of its tracks that played.
             val place = if (playing.queued() == 0L) playing.place() else lastPlace + 1
             val sorted = others.sortedBy { it.place() }
-            player.replaceMediaItems(current + 1 + queuedCount, count, sorted.filter { it.place() >= place })
+            var after = sorted.filter { it.place() >= place }
+            if (list != null && place >= 0 && place < Int.MAX_VALUE) {
+                // What the player holds of the rest has tracks missing from it, here and
+                // there. Only the run that follows on unbroken from the track that is on
+                // is the list's own order; it is kept, and from its end the list is read.
+                var next = if (playing.queued() == 0L) place + 1 else place
+                val run = ArrayList<MediaItem>()
+                for (item in after) {
+                    if (item.place() > next) break
+                    run += item
+                    next = maxOf(next, item.place() + 1)
+                }
+                after = run
+                // The last of the list's tracks that is kept, to read on after: the end of
+                // that run, or the track that is on. With one of the user's own songs on
+                // and nothing kept after it, the track the list had got to, if it is held.
+                val last = run.lastOrNull()
+                    ?: playing.takeIf { it.queued() == 0L }
+                    ?: sorted.lastOrNull { it.place() == place - 1 }
+                feed = readingOnAfter(list, last?.mediaId, next, drift = feed?.drift ?: 0)
+            }
+            player.replaceMediaItems(current + 1 + queuedCount, count, after)
             player.replaceMediaItems(0, current, sorted.filter { it.place() < place })
         }
+        // Written down now. Nothing else may: with one track on, a switch of shuffle
+        // changes nothing in the player's list, and it is the list changing that gets
+        // things written. What is written says how the list stands, and when a session
+        // is put back that is taken over the setting.
+        writeDown(player, atOnce = true)
     }
 
     override fun removeFromQueue(trackIds: Set<String>) {
@@ -554,11 +708,49 @@ class MediaPlaybackController(context: Context) : PlaybackController {
             // Also while a track is still being opened: it is on its way to playing, and the press means stop.
             player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING) -> player.pause()
             // Finished the queue: the same button starts it over.
-            atTheEnd(player) -> {
-                player.seekToDefaultPosition(0)
-                start(player)
-            }
+            atTheEnd(player) -> startOver(player)
             else -> start(player)
+        }
+    }
+
+    /**
+     * Starts what is on over from its top, the player having played to the end of it.
+     *
+     * With a session that was put back, neither "the end" nor "the top" can be taken on
+     * trust. The player was handed the stretch of the list that was written down: the
+     * list may go on past it, and almost certainly begins before it. Both are settled by
+     * reading the list ([readOn], and [fillIn] at its end), which takes a moment. So the
+     * press asks for that, waits for it, and then does what it finds: goes on into what
+     * the list still had, or starts the whole list over from its first track.
+     */
+    private fun startOver(player: Player) {
+        val reading = feed
+        if (!partial || reading == null) {
+            player.seekToDefaultPosition(0)
+            start(player)
+            return
+        }
+        reading.wholeWanted = true
+        if (!reading.busy) readOn(reading)
+        val list = listsPutOn
+        val on = player.currentMediaItem?.mediaId
+        val held = player.mediaItemCount - player.currentMediaItemIndex
+        val job = reading.reading
+        scope.launch {
+            job?.join()
+            reading.wholeWanted = false
+            // Another list was put on while this waited: the press was for the one before.
+            if (controller !== player || listsPutOn != list || player.mediaItemCount == 0) return@launch
+            // Or the player has moved on by itself: something was queued and is playing.
+            if (player.currentMediaItem?.mediaId != on) return@launch
+            val current = player.currentMediaItemIndex
+            if (player.mediaItemCount - current > held) {
+                // More of the list has come in after the track it stopped on.
+                player.seekToDefaultPosition(current + 1)
+            } else {
+                player.seekToDefaultPosition(0)
+            }
+            start(player)
         }
     }
 
@@ -622,49 +814,275 @@ class MediaPlaybackController(context: Context) : PlaybackController {
     }
 
     /**
-     * Asks the tail for the next page when the queue is about to run dry.
+     * Reads the list on when the player is about to run out of it.
      *
      * In order, that is when the last few tracks are reached. In shuffle the tracks not
      * read yet ought to have their chance of coming up soon, so there is no waiting for
      * the end: each track that starts pulls one more page in, mixed into what is to come.
+     * A shuffled list of which the player holds only part is read on when it runs low as
+     * well. It may have been put back with nothing left to come, and then no track would
+     * ever start to pull the next page in.
      */
     private fun topUp(player: Player, events: Player.Events) {
         val feed = feed ?: return
         if (feed.busy) return
 
         val moved = events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)
-        val wanted = if (shuffle) {
-            moved
-        } else {
-            val left = player.mediaItemCount - 1 - player.currentMediaItemIndex
-            left <= TopUpWithin && (moved || events.contains(Player.EVENT_TIMELINE_CHANGED))
-        }
-        if (!wanted) return
+        // A list that was put back is asked about when it starts to play as well. It may
+        // have been handed back with next to nothing left, and what a list still has to
+        // give is not gone into while it lies still: see [connect] and [readOn].
+        val started = partial && player.isPlaying && events.contains(Player.EVENT_IS_PLAYING_CHANGED)
+        val low = nearlyOut(player) && (moved || started || events.contains(Player.EVENT_TIMELINE_CHANGED))
+        // A shuffled list that was put back is left alone until the music is asked for:
+        // being handed its list back is itself something the player reports.
+        val awake = !partial || player.playWhenReady
+        val wanted = if (shuffle) awake && (moved || (partial && low)) else low
+        if (wanted) readOn(feed)
+    }
 
+    /**
+     * The same, asked outright and not on the player's word that something changed. For a
+     * list that was changed with nobody listening, which is how a session is put back on:
+     * see [connect].
+     */
+    private fun topUpIfLow(player: Player) {
+        val feed = feed ?: return
+        if (!feed.busy && nearlyOut(player)) readOn(feed)
+    }
+
+    private fun nearlyOut(player: Player): Boolean = player.mediaItemCount - 1 - player.currentMediaItemIndex <= TopUpWithin
+
+    /**
+     * Reads the list on and gives the player what is new in it: at the end of its own
+     * list in order, mixed in among what is to come in shuffle.
+     *
+     * A page can hold nothing new: a shuffled list read again from the top is mostly
+     * tracks already dealt. Such a page is passed over and the next is read, until one
+     * has something in it or the list ends. Nothing else would ask again, if the player
+     * were left with nothing to play.
+     *
+     * A reading taken up again in the list's own order has first to find its place: the
+     * track it is to carry on after ([Feed.after]). The place that track had is no guide
+     * once the list has changed, and it changes while the app is closed: songs are added
+     * to it, and songs leave the phone. So the track is looked for by what it is. Near
+     * where it stood first, which is one page; if it is not there, through the list from
+     * its top. If it is nowhere in the list any more, the reading carries on after the
+     * last of the player's tracks that is, and failing even that, from the place it had.
+     * Until it is found nothing is taken, for what stands before it has been played.
+     *
+     * When the end is reached of a list the player holds only part of, the part is made
+     * whole ([fillIn]): at once if the music is playing or a press is waiting on it, and
+     * otherwise when either comes about. That is a reading of the whole list, and it is
+     * not done for a player that lies still.
+     */
+    private fun readOn(feed: Feed) {
         feed.busy = true
-        scope.launch {
-            val more = try {
-                feed.tail(feed.loaded)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
+        feed.reading = scope.launch {
+            var fresh = emptyList<MediaItem>()
+            var ended = feed.atEnd
+            var pages = 0
+            var held: Held? = null
+            while (fresh.isEmpty() && !ended) {
+                val page = pageOf(feed.tail, feed.loaded)
+                // The queue was replaced while this page was being read: it belongs to nobody.
+                if (this@MediaPlaybackController.feed !== feed) return@launch
+                val live = controller
+                if (page == null || live == null) {
+                    // It could not be read just now. That is not the end of the list: it is
+                    // asked for again when the next track starts.
+                    feed.busy = false
+                    return@launch
+                }
+                // What the player holds, looked at the once for every page of this reading.
+                val has = held ?: heldBy(live, withHeard = true).also { held = it }
+                val sought = feed.after
+                val found = if (sought == null) -1 else page.indexOfFirst { it.id == sought }
+                when {
+                    // This many pages running without one new track: no list goes on like
+                    // that, and one that seems to is not being read as it should.
+                    ++pages > PagesAtOnce -> ended = true
+                    // An empty page is the end of the list.
+                    sought == null && page.isEmpty() -> ended = true
+                    // The ordinary page, or the one with the track that was looked for:
+                    // what follows that track is what the list carries on with.
+                    sought == null || found >= 0 -> {
+                        feed.after = null
+                        fresh = freshOf(page, feed, has, offset = feed.loaded, from = found + 1)
+                        feed.loaded += page.size
+                    }
+                    // Not near where it stood. The list is gone through from its top.
+                    !feed.fromTheTop -> {
+                        feed.fromTheTop = true
+                        feed.loaded = 0
+                    }
+                    // Not in this page. Where the last of the player's own tracks stands is
+                    // noted as the pages go by, in case the one looked for is in none of them.
+                    page.isNotEmpty() -> {
+                        for (index in page.indices) {
+                            val place = has.places[page[index].id] ?: continue
+                            feed.byPlace = feed.loaded + index + 1
+                            if (place != Int.MAX_VALUE) feed.drift = place - (feed.loaded + index)
+                        }
+                        feed.loaded += page.size
+                    }
+                    // The whole list has been gone through and it is not there.
+                    else -> {
+                        feed.after = null
+                        feed.loaded = feed.byPlace
+                    }
+                }
             }
-            // The queue was replaced while this page was being read: it belongs to nobody.
-            if (this@MediaPlaybackController.feed !== feed) return@launch
+            val live = controller
+            if (live != null && fresh.isNotEmpty()) {
+                // A session put back as having played to its end had only played to the end of
+                // what was written down. There is more of the list now, and playing goes on into it.
+                putBackFinished = false
+                if (shuffle) mixIn(live, fresh) else live.addMediaItems(fresh)
+            }
+            if (ended) {
+                feed.atEnd = true
+                var done = !partial
+                if (!done && (feed.wholeWanted || live?.playWhenReady == true)) {
+                    // Until that is done the reading is not over, and nothing else starts one.
+                    done = fillIn(feed)
+                    if (this@MediaPlaybackController.feed !== feed) return@launch
+                    // It could not be read. It is tried again, though not for ever: after a
+                    // few times the player goes on holding its part, as it would have before.
+                    if (!done && ++feed.fillsFailed >= FillTries) done = true
+                }
+                // Not whole yet: left lying still, or it could not be read. The reading is
+                // kept, and the next thing to ask of it finds only this left to do.
+                if (done) this@MediaPlaybackController.feed = null
+            }
             feed.busy = false
-            // It could not be read just now. That is not the end of the list: it is asked
-            // for again when the next track starts.
-            if (more == null) return@launch
-            if (more.isEmpty()) {
-                this@MediaPlaybackController.feed = null
+        }
+    }
+
+    /** One page of [list] from [offset], or null if it could not be read just now. */
+    private suspend fun pageOf(list: QueueTail, offset: Int): List<Track>? = try {
+        list(offset)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Makes whole a list of which the player holds only part, once its end has been
+     * reached: the list is read through once more from its top, and every track of it the
+     * player does not hold is put in behind the track that is on. Those are the tracks
+     * that came before the stretch that was written down, and in a shuffle the ones that
+     * had been played.
+     *
+     * From then on the player holds the list as it would had the app never been closed.
+     * Starting it over starts it from its first track, repeating it goes round all of
+     * it, and shuffle and the list's own order are once more a matter of putting in order
+     * what is held.
+     *
+     * Nothing is given to the player until the whole list has been read: a reading that
+     * fails part of the way leaves everything as it was, to be tried again.
+     *
+     * @return whether it was done. Not if the list could not be read, nor if another list
+     *   was put on meanwhile.
+     */
+    private suspend fun fillIn(feed: Feed): Boolean {
+        val missing = ArrayList<MediaItem>()
+        var held: Held? = null
+        var offset = 0
+        var pages = 0
+        while (pages++ < PagesAtOnce) {
+            val page = pageOf(feed.tail, offset)
+            if (this.feed !== feed) return false
+            val live = controller
+            if (page == null || live == null) return false
+            if (page.isEmpty()) break
+            // What had been played is not passed over here: those are the very tracks wanted.
+            val has = held ?: heldBy(live, withHeard = false).also { held = it }
+            missing += freshOf(page, feed, has, offset = offset, from = 0)
+            offset += page.size
+        }
+        val live = controller ?: return false
+        if (missing.isNotEmpty()) {
+            val current = live.currentMediaItemIndex
+            if (shuffle) {
+                // Played already in this deal, in no order worth keeping: the next time
+                // round they come as a shuffle should.
+                live.addMediaItems(0, missing.shuffled())
+            } else if (current <= 0) {
+                live.addMediaItems(0, missing)
             } else {
-                val items = more.mapIndexed { index, track -> track.toMediaItem(place = feed.loaded + index) }
-                feed.loaded += more.size
-                val live = controller ?: return@launch
-                if (shuffle) mixIn(live, items) else live.addMediaItems(items)
+                // In the list's own order, what stands behind the track that is on is in
+                // that order too. The tracks put in go where their places say; songs of
+                // the user's own that have played, which have no place, end up last.
+                val behind = List(current) { live.getMediaItemAt(it) }
+                live.replaceMediaItems(0, current, (behind + missing).sortedBy { it.place() })
             }
         }
+        heard.clear()
+        partial = false
+        return true
+    }
+
+    /**
+     * What the player holds, as a reading needs to know it. Looked at once for a whole
+     * reading and not for every page of it: the player's list can be thousands long.
+     *
+     * @property places the list's own tracks, by id, each with the place it carries.
+     * @property passedOver what else is not to be taken from a page. Each track that is
+     *   taken joins it, so that one met twice is taken once.
+     */
+    private class Held(val places: HashMap<String, Int>, val passedOver: HashSet<String>)
+
+    /**
+     * @param withHeard whether tracks that have been played and are no longer held
+     *   ([heard]) are passed over. They are, except when the list is being made whole.
+     */
+    private fun heldBy(player: Player, withHeard: Boolean): Held {
+        val places = HashMap<String, Int>()
+        val passedOver = HashSet<String>()
+        if (withHeard) passedOver += heard
+        for (index in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(index)
+            // A track the user queued counts only while the list is being read again
+            // ([partial]): it may be one of the list's own that they moved up, and reading
+            // the list again would bring it round to play twice.
+            if (item.queued() == 0L) places[item.mediaId] = item.place() else if (partial) passedOver += item.mediaId
+        }
+        return Held(places, passedOver)
+    }
+
+    /**
+     * What of a page just read is new to the player, as items, each knowing the place it
+     * has in the list.
+     *
+     * Left out is any track that is already in the player's list as one of the list's
+     * own: a song that is in line is not put in line a second time. While the player
+     * holds everything read so far that never comes up, a page being new from end to end.
+     * Left out too is whatever else [held] says to pass over.
+     *
+     * A track the player holds also says how far the list has moved since it was read:
+     * it carries the place it had then, and here it is at another. The new tracks are
+     * numbered by the same difference ([Feed.drift]), so that their places follow on from
+     * the places the player's tracks carry, and sorting by place puts all of them in the
+     * list's order.
+     *
+     * @param offset where in the list the page begins.
+     * @param from how much of the front of the page to take nothing from.
+     */
+    private fun freshOf(page: List<Track>, feed: Feed, held: Held, offset: Int, from: Int): List<MediaItem> {
+        val fresh = ArrayList<MediaItem>()
+        for (index in page.indices) {
+            val track = page[index]
+            val at = offset + index
+            val place = held.places[track.id]
+            if (place != null) {
+                if (place != Int.MAX_VALUE) feed.drift = place - at
+                continue
+            }
+            if (index < from || !held.passedOver.add(track.id)) continue
+            fresh += track.toMediaItem(place = (at + feed.drift).coerceAtLeast(0))
+        }
+        return fresh
     }
 
     /**
@@ -736,6 +1154,9 @@ class MediaPlaybackController(context: Context) : PlaybackController {
         controller?.removeListener(listener)
         controller = null
         feed = null
+        partial = false
+        listsPutOn++
+        heard.clear()
         source = null
         sourceLabel = null
         lastPlace = -1
@@ -799,9 +1220,41 @@ class MediaPlaybackController(context: Context) : PlaybackController {
         )
     }
 
-    /** A queue that is still being read, and how much of it has been. */
-    private class Feed(val tail: QueueTail, var loaded: Int) {
+    /**
+     * A list that is still being read.
+     *
+     * @property loaded how far into the list the reading has got: where the next page begins.
+     * @property after the track the reading has first to find, by id: the last of the
+     *   list's tracks the player holds, which the list is to carry on after. Null once it
+     *   is found, and for a reading that has nothing to find. See [readOn].
+     * @property byPlace where the reading carries on from if that track is no longer in
+     *   the list at all: the place it had, until the looking has come on something better.
+     */
+    private class Feed(val tail: QueueTail, var loaded: Int, var after: String? = null, var byPlace: Int = loaded) {
+        /** A page is being read at this moment. One at a time. */
         var busy = false
+
+        /** The reading that is under way, or the last there was. */
+        var reading: Job? = null
+
+        /** The looking for [after] has gone back to the top of the list. A reading that begins there has nowhere further back to go. */
+        var fromTheTop = loaded == 0
+
+        /**
+         * How far the places the player's tracks carry stand from where those tracks are
+         * in the list now: a track at 40 in the list that carries 43 makes it 3. Nothing,
+         * until the list has changed under a list that was written down.
+         */
+        var drift = 0
+
+        /** The list has been read to its end. All that may be left is to make whole what the player holds of it: see [fillIn]. */
+        var atEnd = false
+
+        /** Something is waiting for the player to hold the whole list: a press that is to start it over. */
+        var wholeWanted = false
+
+        /** How many times making the list whole has been tried and could not be read. */
+        var fillsFailed = 0
     }
 
     private companion object {
@@ -837,5 +1290,18 @@ class MediaPlaybackController(context: Context) : PlaybackController {
         /** How many tracks before and after the one that is on are written down with it. */
         const val KeptBehind = 100
         const val KeptAhead = 400
+
+        /**
+         * How far before where it stood the track a list is to carry on after is first
+         * looked for. A list that has lost up to this many tracks before it, or gained
+         * nearly as many, is found again with the one page. See [readOn].
+         */
+        const val ResumeOverlap = 30
+
+        /** How many pages running may bring nothing new before the list is taken to have ended. */
+        const val PagesAtOnce = 500
+
+        /** How many times making a list whole is tried when it cannot be read. See [fillIn]. */
+        const val FillTries = 3
     }
 }

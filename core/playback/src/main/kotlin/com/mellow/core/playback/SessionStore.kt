@@ -23,6 +23,15 @@ import java.io.File
  * @property lastPlace how far the list that was put on had got; see the controller.
  * @property finished the player had played to the end of everything and stopped. Playing
  *   again then means starting the list over, not carrying on from the end of its last track.
+ * @property shuffled whether [items] stand in a shuffled order or in their list's own.
+ *   Null in a session written before this was kept.
+ * @property heard for a shuffled list: the ids of the tracks that had been played and are
+ *   not among [items], so that they are not dealt out a second time when the rest of the
+ *   list is read again from [source]. Empty for a list in its own order, which needs no
+ *   such memory, and in a session written before this was kept.
+ *
+ * [items] are not all of a long list: only the stretch around where it had got to. The
+ * rest is not written down at all. It is read again from [source] when it is wanted.
  */
 internal data class SavedSession(
     val items: List<SavedItem>,
@@ -32,6 +41,8 @@ internal data class SavedSession(
     val sourceLabel: String?,
     val lastPlace: Int,
     val finished: Boolean,
+    val shuffled: Boolean?,
+    val heard: List<String>,
 ) {
     val track: Track get() = items[index].track
 }
@@ -82,6 +93,11 @@ internal class SessionStore(context: Context) {
         }
         val index = json.optInt(KeyIndex)
         if (index !in items.indices) return null
+        val heardIds = json.optJSONArray(KeyHeard)
+        val heard = ArrayList<String>(heardIds?.length() ?: 0)
+        if (heardIds != null) {
+            for (at in 0 until heardIds.length()) heard += heardIds.optString(at)
+        }
         SavedSession(
             items = items,
             index = index,
@@ -90,6 +106,9 @@ internal class SessionStore(context: Context) {
             sourceLabel = json.optString(KeyLabel).ifEmpty { null },
             lastPlace = json.optInt(KeyLastPlace, -1),
             finished = json.optBoolean(KeyFinished),
+            // These two came later. A session written without them still opens.
+            shuffled = if (json.has(KeyShuffled)) json.optBoolean(KeyShuffled) else null,
+            heard = heard,
         )
     }.getOrNull()
 
@@ -124,7 +143,9 @@ internal class SessionStore(context: Context) {
                 .put(KeyLabel, session.sourceLabel.orEmpty())
                 .put(KeyLastPlace, session.lastPlace)
                 .put(KeyFinished, session.finished)
+                .put(KeyHeard, JSONArray(session.heard))
                 .put(KeyItems, items)
+            session.shuffled?.let { json.put(KeyShuffled, it) }
 
             // Written beside the old one and swapped in whole, so that being stopped half
             // way through leaves the last good session, never half of a new one.
@@ -198,7 +219,11 @@ internal class SessionStore(context: Context) {
     }
 
     private companion object {
-        /** Raised whenever what is written changes shape; an older file is then left unread. */
+        /**
+         * Raised whenever what is written changes shape; an older file is then left unread.
+         * Not for something added that an older file can do without: that is read with a
+         * default, and the session the user left is still theirs after an update.
+         */
         const val Version = 1
 
         /** How many tracks the phone is asked about in one question. */
@@ -211,6 +236,8 @@ internal class SessionStore(context: Context) {
         const val KeyLabel = "label"
         const val KeyLastPlace = "lastPlace"
         const val KeyFinished = "finished"
+        const val KeyShuffled = "shuffled"
+        const val KeyHeard = "heard"
         const val KeyItems = "items"
 
         const val KeyId = "id"

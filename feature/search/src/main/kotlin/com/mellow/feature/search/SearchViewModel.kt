@@ -12,6 +12,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.mellow.core.data.LibraryRepository
 import com.mellow.core.model.SearchResults
 import com.mellow.core.playback.PlaybackController
+import com.mellow.core.playback.QueueSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -90,7 +91,7 @@ class SearchViewModel(
                             tracks = step.results.tracks,
                             currentTrackId = playback.trackId,
                             // The album that is playing as an album, if one is.
-                            currentAlbumId = playback.source?.removePrefix("album:")?.takeIf { playback.source != it },
+                            currentAlbumId = playback.source?.let { QueueSource.albumOf(it) },
                             isPlaying = playback.isPlaying,
                         )
                     }

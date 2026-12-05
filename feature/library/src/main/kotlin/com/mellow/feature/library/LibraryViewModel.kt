@@ -176,9 +176,9 @@ class LibraryViewModel(
             current.shuffle -> viewModelScope.launch {
                 playback.play(playlists.tracks(id), startIndex = null, source = source, sourceLabel = open.playlist.name)
             }
-            // In order, what is loaded is enough to start; the player is told where the
-            // rest comes from and fetches it as it gets there.
-            else -> playback.play(loaded, startIndex = 0, tail = restOf(id), source = source, sourceLabel = open.playlist.name)
+            // In order, what is loaded is enough to start: the player knows the playlist
+            // by its name, and reads the rest of it as it gets there.
+            else -> playback.play(loaded, startIndex = 0, source = source, sourceLabel = open.playlist.name)
         }
     }
 
@@ -195,16 +195,11 @@ class LibraryViewModel(
             playback.play(
                 queue = loaded,
                 startIndex = index,
-                tail = restOf(open.playlist.id),
                 source = QueueSource.playlist(open.playlist.id),
                 sourceLabel = open.playlist.name,
             )
         }
     }
-
-    /** Where a queue started from part of a playlist gets the rest: the next page each time it runs low. */
-    private fun restOf(playlistId: String): suspend (Int) -> List<Track> =
-        { alreadyQueued -> playlists.tracks(playlistId, offset = alreadyQueued, limit = TrackPage) }
 
     fun onShuffleToggle() = playback.toggleShuffle()
 
