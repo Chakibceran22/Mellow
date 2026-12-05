@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.expandVertically
@@ -14,11 +13,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -145,9 +141,6 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     val pager = rememberPagerState(pageCount = { Tab.entries.size })
     val onLibraryPage = pager.currentPage == Tab.Library.ordinal
 
-    // Settings is reached from the Library tab and takes its place until it is left.
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
-
     // The songs picked out by pressing and holding, on whichever page. Every list picks
     // into this one selection, and the bar at the bottom acts on it.
     val selection = remember { SelectionState() }
@@ -233,7 +226,7 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     // about the others.
     BackHandler(
         enabled = libraryViewModel.sheet != null || sheetOpen || selection.active ||
-            (onLibraryPage && (settingsOpen || library.open != null)),
+            (onLibraryPage && library.open != null),
     ) {
         when {
             libraryViewModel.sheet != null -> libraryViewModel.dismissSheet()
@@ -241,7 +234,6 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
             sheetOpen && playerViewModel.upNextOpen -> playerViewModel.hideUpNext()
             sheetOpen -> moveSheet(0f)
             selection.active -> selection.clear()
-            settingsOpen -> settingsOpen = false
             else -> libraryViewModel.closePlaylist()
         }
     }
@@ -297,23 +289,9 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
                         GlassActivity(onScreen) {
                             when (Tab.entries[page]) {
                                 Tab.Home -> HomeScreen(homeViewModel, selection, pagePadding)
-                                Tab.Library -> AnimatedContent(
-                                    targetState = settingsOpen,
-                                    transitionSpec = {
-                                        // Settings comes in from the right and leaves the way it came.
-                                        val direction = if (targetState) 1 else -1
-                                        (fadeIn(MellowMotion.glide()) + slideInHorizontally(MellowMotion.glide()) { direction * it / 6 }) togetherWith
-                                            (fadeOut(MellowMotion.glide()) + slideOutHorizontally(MellowMotion.glide()) { -direction * it / 6 })
-                                    },
-                                    label = "libraryOrSettings",
-                                ) { showSettings ->
-                                    if (showSettings) {
-                                        SettingsScreen(settingsViewModel, pagePadding, onBack = { settingsOpen = false })
-                                    } else {
-                                        LibraryScreen(libraryViewModel, selection, pagePadding, onOpenSettings = { settingsOpen = true })
-                                    }
-                                }
+                                Tab.Library -> LibraryScreen(libraryViewModel, selection, pagePadding)
                                 Tab.Search -> SearchScreen(searchViewModel, selection, searchPadding)
+                                Tab.Settings -> SettingsScreen(settingsViewModel, pagePadding)
                             }
                         }
                     }

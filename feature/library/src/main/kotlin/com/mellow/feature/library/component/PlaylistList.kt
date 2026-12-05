@@ -38,7 +38,6 @@ internal fun PlaylistList(
     contentPadding: PaddingValues,
     onOpen: (String) -> Unit,
     onCreate: () -> Unit,
-    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spacing = MellowTheme.spacing
@@ -46,18 +45,11 @@ internal fun PlaylistList(
 
     LazyColumn(modifier = modifier.fillMaxSize(), contentPadding = contentPadding) {
         item(key = "header") {
-            Row(
-                modifier = gutter.fillMaxWidth().padding(top = spacing.lg, bottom = spacing.md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Library",
-                    style = MellowTheme.type.display,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                // Out of the way of everyday use, but always in the same place.
-                GlassIconButton(MellowIcons.Settings, contentDescription = "Open settings", onClick = onOpenSettings)
-            }
+            Text(
+                text = "Library",
+                style = MellowTheme.type.display,
+                modifier = gutter.padding(top = spacing.lg, bottom = spacing.md).semantics { heading() },
+            )
         }
         item(key = "playlists-title") {
             // The row is as tall as the button whether or not the button is there, so the

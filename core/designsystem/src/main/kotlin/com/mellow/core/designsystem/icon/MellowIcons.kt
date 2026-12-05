@@ -13,7 +13,6 @@ import com.adamglin.phosphoricons.bold.DotsSixVertical
 import com.adamglin.phosphoricons.bold.DotsThree
 import com.adamglin.phosphoricons.bold.FloppyDisk
 import com.adamglin.phosphoricons.bold.FolderOpen
-import com.adamglin.phosphoricons.bold.GearSix
 import com.adamglin.phosphoricons.bold.Image
 import com.adamglin.phosphoricons.bold.ListPlus
 import com.adamglin.phosphoricons.bold.MagnifyingGlass
@@ -28,6 +27,7 @@ import com.adamglin.phosphoricons.bold.RowsPlusTop
 import com.adamglin.phosphoricons.bold.Shuffle
 import com.adamglin.phosphoricons.bold.Trash
 import com.adamglin.phosphoricons.bold.X
+import com.adamglin.phosphoricons.fill.GearSix
 import com.adamglin.phosphoricons.fill.House
 import com.adamglin.phosphoricons.fill.MusicNotes
 import com.adamglin.phosphoricons.fill.Pause
@@ -36,6 +36,7 @@ import com.adamglin.phosphoricons.fill.Playlist
 import com.adamglin.phosphoricons.fill.SkipBack
 import com.adamglin.phosphoricons.fill.SkipForward
 import com.adamglin.phosphoricons.fill.VinylRecord
+import com.adamglin.phosphoricons.regular.GearSix as GearSixOutline
 import com.adamglin.phosphoricons.regular.House as HouseOutline
 import com.adamglin.phosphoricons.regular.MagnifyingGlass as MagnifyingGlassOutline
 import com.adamglin.phosphoricons.regular.VinylRecord as VinylRecordOutline
@@ -110,8 +111,6 @@ object MellowIcons {
     /** A picture: changing a cover, or choosing one from the gallery. */
     val Picture: ImageVector get() = PhosphorIcons.Bold.Image
 
-    val Settings: ImageVector get() = PhosphorIcons.Bold.GearSix
-
     /** Looks again for what is on the phone. */
     val Reload: ImageVector get() = PhosphorIcons.Bold.ArrowsClockwise
 
@@ -127,4 +126,6 @@ object MellowIcons {
     val LibrarySelected: ImageVector get() = PhosphorIcons.Fill.VinylRecord
     val Search: ImageVector get() = PhosphorIcons.Regular.MagnifyingGlassOutline
     val SearchSelected: ImageVector get() = PhosphorIcons.Bold.MagnifyingGlass
+    val Settings: ImageVector get() = PhosphorIcons.Regular.GearSixOutline
+    val SettingsSelected: ImageVector get() = PhosphorIcons.Fill.GearSix
 }

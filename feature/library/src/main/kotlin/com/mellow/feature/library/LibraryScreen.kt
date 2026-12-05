@@ -30,14 +30,12 @@ import com.mellow.feature.library.component.PlaylistPage
  *
  * @param selection the app's one selection. Songs in a playlist are picked into it.
  * @param contentPadding room to leave for the status bar above and the floating bars below.
- * @param onOpenSettings the gear at the top of the list was pressed.
  */
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
     selection: SelectionState,
     contentPadding: PaddingValues,
-    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -81,7 +79,6 @@ fun LibraryScreen(
                 contentPadding = contentPadding,
                 onOpen = viewModel::openPlaylist,
                 onCreate = { viewModel.askToCreate() },
-                onOpenSettings = onOpenSettings,
             )
         }
     }

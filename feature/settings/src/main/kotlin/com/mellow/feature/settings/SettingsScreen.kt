@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mellow.core.designsystem.component.Button
 import com.mellow.core.designsystem.component.ButtonKind
-import com.mellow.core.designsystem.component.GlassIconButton
 import com.mellow.core.designsystem.component.Text
 import com.mellow.core.designsystem.glass.GlassShape
 import com.mellow.core.designsystem.glass.GlassSurface
@@ -36,20 +35,21 @@ import com.mellow.core.designsystem.theme.MellowTheme
 import com.mellow.core.model.Appearance
 
 /**
- * Settings: the things that are set up once and then left alone, kept off the pages that
- * are used every day. The look of the app first, then the backup.
+ * The Settings tab: the things that are set up once and then left alone, kept off the
+ * pages that are used every day. The look of the app first, then the backup.
+ *
+ * It says little. Each part is a heading, one line, and controls whose own words say what
+ * they do.
  *
  * Like every page it draws no background of its own, and its buttons are glass looking
  * through to the lit room.
  *
  * @param contentPadding room to leave for the status bar above and the floating bars below.
- * @param onBack the arrow at the top was pressed.
  */
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     contentPadding: PaddingValues,
-    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -66,7 +66,6 @@ fun SettingsScreen(
     SettingsContent(
         state = state,
         contentPadding = contentPadding,
-        onBack = onBack,
         onSave = { chooseWhereToSave.launch(viewModel.backupFileName()) },
         // Any file can be offered: phones disagree about what type a .json file is, and
         // one that is not a backup is told apart by reading it.
@@ -80,7 +79,6 @@ fun SettingsScreen(
 private fun SettingsContent(
     state: SettingsUiState,
     contentPadding: PaddingValues,
-    onBack: () -> Unit,
     onSave: () -> Unit,
     onImport: () -> Unit,
     onAppearance: (Appearance) -> Unit,
@@ -94,19 +92,12 @@ private fun SettingsContent(
     val anything = count != null && (count > 0 || songs > 0)
 
     LazyColumn(modifier = modifier.fillMaxSize(), contentPadding = contentPadding) {
-        item(key = "bar") {
-            GlassIconButton(
-                icon = MellowIcons.Back,
-                contentDescription = "Back to Library",
-                onClick = onBack,
-                modifier = gutter.padding(top = spacing.xs),
-            )
-        }
+        // Where the Library's title sits, so the two do not jump as the pages slide past.
         item(key = "title") {
             Text(
                 text = "Settings",
                 style = MellowTheme.type.display,
-                modifier = gutter.padding(top = spacing.md, bottom = spacing.lg).semantics { heading() },
+                modifier = gutter.padding(top = spacing.lg, bottom = spacing.md).semantics { heading() },
             )
         }
         item(key = "appearance") {
@@ -114,7 +105,8 @@ private fun SettingsContent(
                 Text("Appearance", style = MellowTheme.type.title, modifier = Modifier.semantics { heading() })
                 Spacer(Modifier.height(spacing.xs))
                 Text(
-                    text = "Mellow is light or dark with your phone, unless you choose one here. Its widget follows the same choice.",
+                    text = "Automatic follows your phone. The widget matches.",
+                    style = MellowTheme.type.callout,
                     color = colors.inkMuted,
                     modifier = Modifier.widthIn(max = 360.dp),
                 )
@@ -127,11 +119,8 @@ private fun SettingsContent(
                 Text("Backup", style = MellowTheme.type.title, modifier = Modifier.semantics { heading() })
                 Spacer(Modifier.height(spacing.xs))
                 Text(
-                    text = "Your playlists are kept inside Mellow, so removing the app removes them. Save a " +
-                        "backup file before you reinstall, and import it afterwards to get them back. What " +
-                        "you change about a song, its names or its cover, is written into the song itself, so " +
-                        "it stays with the song and needs no backup. The file lists your songs; the songs " +
-                        "themselves stay on the phone.",
+                    text = "Keeps your playlists when you reinstall Mellow.",
+                    style = MellowTheme.type.callout,
                     color = colors.inkMuted,
                     modifier = Modifier.widthIn(max = 360.dp),
                 )
@@ -139,7 +128,7 @@ private fun SettingsContent(
                 Text(
                     text = when {
                         count == null -> " "
-                        !anything -> "Nothing to back up yet: no playlists, no edited songs."
+                        !anything -> "Nothing to back up yet."
                         songs == 0 -> if (count == 1) "1 playlist to back up." else "$count playlists to back up."
                         count == 0 -> if (songs == 1) "1 edited song to back up." else "$songs edited songs to back up."
                         else -> (if (count == 1) "1 playlist" else "$count playlists") + " and " +
