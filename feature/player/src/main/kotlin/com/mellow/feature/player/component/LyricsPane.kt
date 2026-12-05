@@ -1,6 +1,6 @@
 package com.mellow.feature.player.component
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,19 +18,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -41,15 +42,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.mellow.core.data.NoLyrics
 import com.mellow.core.designsystem.component.Button
 import com.mellow.core.designsystem.component.ButtonKind
 import com.mellow.core.designsystem.component.SkeletonTextLine
 import com.mellow.core.designsystem.component.Text
-import com.mellow.core.designsystem.component.pressable
+import com.mellow.core.designsystem.light.prefersReducedMotion
 import com.mellow.core.designsystem.theme.MellowMotion
 import com.mellow.core.designsystem.theme.MellowTheme
-import com.mellow.core.model.LyricLine
 import com.mellow.core.model.Lyrics
 import com.mellow.core.model.LyricsSource
 import com.mellow.feature.player.LyricsView
@@ -59,9 +60,11 @@ import kotlinx.coroutines.flow.first
 /**
  * The words of the song that is on, where its cover was.
  *
- * Words that say when they are sung are followed as the song plays: the line being sung
- * stands out in full ink, the rest wait in a quieter one, and the list keeps that line a
- * third of the way down. A tap on a line plays from it. If the user scrolls for
+ * Words that say when they are sung are followed as the song plays. Where the lyrics time
+ * each word, the line being sung fills with full ink word by word, as the voice reaches
+ * each; where they only time the line, the whole line is lit, and is fully lit by the
+ * time it is sung. The rest wait in a fainter ink, and the list keeps the line being sung
+ * a third of the way down. A tap on a line plays from it. If the user scrolls for
  * themselves, the list lets them, and takes up following again a few seconds after they
  * stop. Words with no times are simply there to be read and scrolled.
  *
@@ -71,12 +74,17 @@ import kotlinx.coroutines.flow.first
  * When there are no words to show, it says which of the reasons it is, each in a line or
  * two, with whatever can be done about it.
  *
- * Nothing here is glass and nothing moves by itself: it is plain text over the lit room,
- * and the only thing that changes from one line to the next is a colour.
+ * Nothing here is glass: it is plain text over the lit room, and the only thing that
+ * changes from one line to the next, or from one word to the next, is a colour.
  *
+ * @param song which song this is, by its id. The list keeps its place for as long as it is the same one.
  * @param view what there is to show.
- * @param position how far into the song the player is, in milliseconds. Read only to work
- *   out which line is being sung, which changes every few seconds, not every time it does.
+ * @param position how far into the song the player is, in milliseconds, as it is sampled
+ *   for the bar. The words go by it only while the music stands still.
+ * @param now asks the player how far into the song it is at this very moment. The words
+ *   go by this while the music plays, asked once for each frame that is drawn.
+ * @param playing whether the music is playing and the player is on screen. Nothing here
+ *   is redrawn from one frame to the next unless it is.
  * @param awake keep the screen from going dark: while words are showing and the music
  *   plays, when the screen is being read and not touched.
  * @param onSeek a line was tapped: play from this many milliseconds in.
@@ -87,8 +95,11 @@ import kotlinx.coroutines.flow.first
  */
 @Composable
 internal fun LyricsPane(
+    song: String,
     view: LyricsView,
     position: State<Long>,
+    now: () -> Long,
+    playing: Boolean,
     awake: Boolean,
     onSeek: (Long) -> Unit,
     onPullDown: () -> Unit,
@@ -107,7 +118,11 @@ internal fun LyricsPane(
             LyricsView.Looking -> Looking()
 
             is LyricsView.Showing ->
-                if (view.lyrics.synced) Followed(view.lyrics, position, onSeek, onPullDown) else Plain(view.lyrics, onPullDown)
+                if (view.lyrics.synced) {
+                    Followed(song, view.lyrics, position, now, playing, onSeek, onPullDown)
+                } else {
+                    Plain(song, view.lyrics, onPullDown)
+                }
 
             LyricsView.Instrumental -> Message(
                 title = "Instrumental",
@@ -156,20 +171,57 @@ internal fun LyricsPane(
 }
 
 /**
- * Words with their times. The line being sung is worked out from the position where it
- * is read, so the list is only redone when that line changes.
+ * Words with their times. Which lines are being sung, and how far through them the voice
+ * is, are worked out from the player's position where they are read: a line is only
+ * composed again when it starts or stops being sung, and the list only when the line to
+ * keep in view changes. What moves between those moments is drawn and nothing more.
  */
 @Composable
-private fun Followed(lyrics: Lyrics, position: State<Long>, onSeek: (Long) -> Unit, onPullDown: () -> Unit) {
+private fun Followed(
+    song: String,
+    lyrics: Lyrics,
+    position: State<Long>,
+    now: () -> Long,
+    playing: Boolean,
+    onSeek: (Long) -> Unit,
+    onPullDown: () -> Unit,
+) {
     val lines = lyrics.lines
-    // A list of its own for each song's words, so that the next song's open at their top.
-    val list = remember(lyrics) { LazyListState() }
+    // A list of its own for each song, so that the next song's words open at their top.
+    // By the song and not by the words: when the same song's words come again with a time
+    // for each word, the list stays where the reader has it.
+    val list = remember(song) { LazyListState() }
     val pullDown = rememberPullDown(onPullDown)
-    val current by remember(lyrics) { derivedStateOf { lineAt(lines, position.value) } }
+
+    // Whether animations are off. Read again each time the app is come back to: the setting is changed outside it.
+    val context = LocalContext.current
+    var still by remember { mutableStateOf(context.prefersReducedMotion()) }
+    LifecycleResumeEffect(context) {
+        still = context.prefersReducedMotion()
+        onPauseOrDispose { }
+    }
+    val askNow = rememberUpdatedState(now)
+    // Told where the song is as it is made, so that the first frame already has the right lines lit.
+    val clock = remember(lyrics, still) {
+        LyricsClock(lines, askNow, still).also { it.moveTo(now(), playing) }
+    }
+    // While the music plays the clock is told where the song is once for each frame, and
+    // only then: with the music stopped, or the words away, no frame is asked for. While
+    // it stands still the clock hears of it when the player reports a new place.
+    LaunchedEffect(clock, playing) {
+        if (playing) {
+            while (true) withFrameNanos { clock.moveTo(askNow.value(), playing = true) }
+        } else {
+            snapshotFlow { position.value }.collect { clock.moveTo(askNow.value(), playing = false) }
+        }
+    }
+    val current = clock.leading
+    // Read as the line changes: whether the song played its way here or was moved here.
+    val steady = clock.steady
 
     // The user's own scrolling comes first. A few seconds after they let go, the song is followed again.
     val dragged by list.interactionSource.collectIsDraggedAsState()
-    var following by remember(lyrics) { mutableStateOf(true) }
+    var following by remember(song) { mutableStateOf(true) }
     LaunchedEffect(dragged) {
         if (dragged) {
             following = false
@@ -178,57 +230,59 @@ private fun Followed(lyrics: Lyrics, position: State<Long>, onSeek: (Long) -> Un
             following = true
         }
     }
-    LaunchedEffect(lyrics, current, following) {
-        if (following && current >= 0) {
-            // A third of the way down, so the lines still to come can be read ahead. The
-            // list has no height until it has been laid out once, which is waited for.
-            val height = snapshotFlow { list.layoutInfo.viewportSize.height }.first { it > 0 }
-            list.animateScrollToItem(current, scrollOffset = -(height / 3))
-        } else if (following) {
+    LaunchedEffect(clock, current, following) {
+        if (!following) return@LaunchedEffect
+        // The list has no height until it has been laid out once, which is waited for.
+        val height = snapshotFlow { list.layoutInfo.viewportSize.height }.first { it > 0 }
+        if (current < 0) {
             // Before the first line: the song was started over. Back to the top with it.
             list.animateScrollToItem(0)
+            return@LaunchedEffect
+        }
+        // A third of the way down, so the lines still to come can be read ahead.
+        val third = height / 3
+        val onScreen = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == current }
+        if (still || (onScreen == null && !steady)) {
+            // Animations are off, or the song was moved to somewhere far from here: the list is simply put there.
+            list.scrollToItem(current, scrollOffset = -third)
+        } else if (onScreen == null) {
+            list.animateScrollToItem(current, scrollOffset = -third)
+        } else {
+            // The usual case, a line taken up as the song plays: it starts for its place
+            // the moment it is taken up, on the app's own spring, and is there before it is sung.
+            list.animateScrollBy((onScreen.offset - third).toFloat(), MellowMotion.settle())
         }
     }
 
     // The player's title size, with one thing changed: each line reads in the direction of its own letters.
     val title = MellowTheme.type.title
-    val style = remember(title) { title.copy(textDirection = TextDirection.Content) }
+    val style = remember(title) { title.copy(textDirection = TextDirection.Content, textAlign = TextAlign.Start) }
     LazyColumn(
         state = list,
         modifier = Modifier.fillMaxSize().nestedScroll(pullDown),
         // Room under the last line for it to come up to where the sung line sits.
         contentPadding = PaddingValues(top = 8.dp, bottom = 180.dp),
     ) {
-        items(count = lines.size, key = { it }, contentType = { "line" }) { index ->
+        items(
+            count = lines.size,
+            key = { it },
+            contentType = { if (lines[it].text.isEmpty()) "gap" else if (lines[it].words != null) "words" else "line" },
+        ) { index ->
             val line = lines[index]
             if (line.text.isEmpty()) {
                 // A stretch with no singing.
                 Spacer(Modifier.height(GapHeight))
             } else {
-                val sung = index == current
-                val ink by animateColorAsState(
-                    targetValue = if (sung) MellowTheme.colors.ink else MellowTheme.colors.inkFaint,
-                    // The spring with no bounce in it: a colour has nowhere to overshoot to.
-                    animationSpec = MellowMotion.settle(),
-                    label = "lyricLine",
-                )
-                Text(
-                    text = line.text,
+                TimedLine(
+                    line = line,
+                    index = index,
+                    clock = clock,
                     style = style,
-                    color = ink,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pressable(
-                            onClick = {
-                                line.startMs?.let(onSeek)
-                                // Whoever picks a line wants to go on from it.
-                                following = true
-                            },
-                            onClickLabel = "Play from this line",
-                            pressedScale = 0.98f,
-                        )
-                        .padding(vertical = 7.dp),
+                    onClick = {
+                        line.startMs?.let(onSeek)
+                        // Whoever picks a line wants to go on from it.
+                        following = true
+                    },
                 )
             }
         }
@@ -238,9 +292,9 @@ private fun Followed(lyrics: Lyrics, position: State<Long>, onSeek: (Long) -> Un
 
 /** Words with no times: there to be read, at the reader's own pace. */
 @Composable
-private fun Plain(lyrics: Lyrics, onPullDown: () -> Unit) {
+private fun Plain(song: String, lyrics: Lyrics, onPullDown: () -> Unit) {
     val lines = lyrics.lines
-    val list = remember(lyrics) { LazyListState() }
+    val list = remember(song) { LazyListState() }
     val pullDown = rememberPullDown(onPullDown)
     val headline = MellowTheme.type.headline
     val style = remember(headline) { headline.copy(textDirection = TextDirection.Content) }
@@ -377,27 +431,10 @@ private fun Message(
     }
 }
 
-/** Which line is being sung at [positionMs]: the last one that has begun. -1 before the first. */
-private fun lineAt(lines: List<LyricLine>, positionMs: Long): Int {
-    var low = 0
-    var high = lines.lastIndex
-    var found = -1
-    while (low <= high) {
-        val middle = (low + high) ushr 1
-        if ((lines[middle].startMs ?: 0L) <= positionMs) {
-            found = middle
-            low = middle + 1
-        } else {
-            high = middle - 1
-        }
-    }
-    return found
-}
-
-/** How long after the user stops scrolling the list goes back to following the song. */
 /** How far the words have to be pulled down past their top for the player to close. */
 private val PullToClose = 56.dp
 
+/** How long after the user stops scrolling the list goes back to following the song. */
 private const val FollowAgainAfterMs = 4_000L
 
 /** How long a look may take before anything is shown for it. */

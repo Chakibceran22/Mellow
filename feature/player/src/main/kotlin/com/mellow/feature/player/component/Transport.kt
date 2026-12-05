@@ -10,6 +10,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -83,6 +84,49 @@ internal fun Transport(
     }
 }
 
+/**
+ * The row under the transport: the song's words at one end and what is coming up at the
+ * other, under shuffle and repeat. With those two they stand at the panel's four corners,
+ * and all four are drawn and answer the finger alike, so that one glance reads them all:
+ * quiet ink at rest, green with a dot beneath when there is something on.
+ *
+ * @param lyricsOpen whether the cover has given way to the song's words.
+ * @param queued how many songs the user has waiting in their queue. Any at all, and the
+ *   button that opens it is lit.
+ */
+@Composable
+internal fun LyricsAndQueue(
+    lyricsOpen: Boolean,
+    queued: Int,
+    onToggleLyrics: () -> Unit,
+    onShowUpNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Toggle(
+            icon = MellowIcons.Lyrics,
+            label = "Lyrics",
+            state = if (lyricsOpen) "On" else "Off",
+            active = lyricsOpen,
+            onClick = onToggleLyrics,
+        )
+        Spacer(Modifier.weight(1f))
+        Toggle(
+            icon = MellowIcons.Queue,
+            label = "Up next",
+            state = when (queued) {
+                0 -> "Nothing in your queue"
+                1 -> "1 song in your queue"
+                else -> "$queued songs in your queue"
+            },
+            active = queued > 0,
+            // It opens the sheet of what is coming up. It is lit by what is in the queue, not by being pressed.
+            role = Role.Button,
+            onClick = onShowUpNext,
+        )
+    }
+}
+
 @Composable
 private fun PlayButton(isPlaying: Boolean, onClick: () -> Unit) {
     val colors = MellowTheme.colors
@@ -112,7 +156,13 @@ private fun PlayButton(isPlaying: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** A small on/off control. When on, it takes the accent colour and gains a dot beneath it. */
+/**
+ * A small control that shows a state. When that state is on, it takes the accent colour
+ * and gains a dot beneath it.
+ *
+ * @param state the state in words, for someone who cannot see the colour.
+ * @param role a switch, unless pressing it does something other than turn [active] over.
+ */
 @Composable
 private fun Toggle(
     icon: ImageVector,
@@ -120,6 +170,7 @@ private fun Toggle(
     state: String,
     active: Boolean,
     onClick: () -> Unit,
+    role: Role = Role.Switch,
 ) {
     val colors = MellowTheme.colors
     val tint by animateColorAsState(if (active) colors.accent else colors.inkMuted, label = "toggle")
@@ -127,7 +178,7 @@ private fun Toggle(
         modifier = Modifier
             .size(44.dp)
             .semantics { stateDescription = state }
-            .pressable(onClick = onClick, onClickLabel = label, role = Role.Switch, pressedScale = 0.84f),
+            .pressable(onClick = onClick, onClickLabel = label, role = role, pressedScale = 0.84f),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = label, tint = tint, size = 22.dp)

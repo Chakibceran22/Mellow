@@ -8,9 +8,9 @@ import kotlinx.coroutines.flow.StateFlow
  * The words of the songs on the phone.
  *
  * Nothing is looked for until it is asked for, one song at a time. The places a song's
- * words can be are tried in a fixed order, cheapest and closest first: what Mellow saved
- * from an earlier look online, the song's own file, a lyrics file lying beside it, and
- * only then, if the user has allowed it, the lyrics service online.
+ * words can be are tried in a fixed order, closest first: the song's own file, a lyrics
+ * file lying beside it, what Mellow saved from an earlier look online, and only then, if
+ * the user has allowed it, the lyrics service online.
  */
 interface LyricsRepository {
 
@@ -32,6 +32,22 @@ interface LyricsRepository {
      *   For when the user asks a second time.
      */
     suspend fun find(track: Track, durationMs: Long, again: Boolean = false): LyricsResult
+
+    /**
+     * Asks the lyrics service once more about a song whose words [find] has just given
+     * from an earlier look online, timed line by line: has it words for the song timed
+     * one by one, as it did not when they were fetched?
+     *
+     * Call it after [find], for the same song, once its words are on screen: it is what
+     * goes out on the network, and the words already there do not wait for it. It asks
+     * only while looking online is allowed, and for one song no more than about once a
+     * month. Otherwise, and for words that came from the song's own file or were timed
+     * word by word already, it returns at once.
+     *
+     * @return the words timed one by one, to show in place of the others. Null when there
+     *   are none, or it was not the time to ask.
+     */
+    suspend fun wordTimes(track: Track, durationMs: Long): Lyrics?
 
     /**
      * Deletes every set of words that was fetched online, and what is remembered of the

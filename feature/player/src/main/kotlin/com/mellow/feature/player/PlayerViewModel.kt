@@ -55,6 +55,13 @@ class PlayerViewModel(
     /** Milliseconds into the current track. Collect only while it is on screen. */
     val position: Flow<Long> = playback.position
 
+    /**
+     * Milliseconds into the current track at this very moment. For the words of the song,
+     * which light as they are sung and are drawn many times between two values of
+     * [position]. See [PlaybackController.positionNow].
+     */
+    fun positionNow(): Long = playback.positionNow()
+
     /** What plays after the current track: the user's own queue, then the rest of what was put on. */
     val upNext: StateFlow<UpNext> = playback.upNext
 
@@ -149,12 +156,18 @@ class PlayerViewModel(
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             val result = lyrics.find(track, now.durationMs, again)
-            if (lyricsOf == track.id) {
-                lyricsView = when (result) {
-                    is LyricsResult.Found -> LyricsView.Showing(result.lyrics)
-                    LyricsResult.Instrumental -> LyricsView.Instrumental
-                    is LyricsResult.Missing -> LyricsView.Missing(result.why)
-                }
+            if (lyricsOf != track.id) return@launch
+            lyricsView = when (result) {
+                is LyricsResult.Found -> LyricsView.Showing(result.lyrics)
+                LyricsResult.Instrumental -> LyricsView.Instrumental
+                is LyricsResult.Missing -> LyricsView.Missing(result.why)
+            }
+            // The words are up. If they were kept from an earlier look online with a time
+            // for each line only, the service is asked, now and then, whether it has since
+            // got them timed word by word. What is showing does not wait for the answer.
+            if (result is LyricsResult.Found) {
+                val wordByWord = lyrics.wordTimes(track, now.durationMs) ?: return@launch
+                if (lyricsOf == track.id) lyricsView = LyricsView.Showing(wordByWord)
             }
         }
     }

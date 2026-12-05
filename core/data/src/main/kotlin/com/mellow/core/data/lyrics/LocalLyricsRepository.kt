@@ -2,9 +2,11 @@ package com.mellow.core.data.lyrics
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import com.mellow.core.data.LyricsRepository
 import com.mellow.core.data.LyricsResult
 import com.mellow.core.data.NoLyrics
+import com.mellow.core.model.Lyrics
 import com.mellow.core.model.LyricsSource
 import com.mellow.core.model.Track
 import kotlinx.coroutines.Dispatchers
@@ -26,9 +28,15 @@ import kotlin.math.max
  *
  * Going online is the last resort and is the user's to allow. When it is allowed, at most
  * three questions are put to the service for one song: for exactly this song, for the
- * same song by its plain title and first artist, and then a search whose answers are
- * judged by length. A song it has nothing for is remembered, and not asked about again
- * for a while unless the user asks.
+ * same song by its plain title and first artist, and a search whose answers are judged
+ * by length. A song it has nothing for is remembered, and not asked about again for a
+ * while unless the user asks.
+ *
+ * Words timed one by one are preferred to words timed line by line, when a record that
+ * has them is this song to within two seconds and its word times hold up. The search is
+ * what finds such a record when the exact answer has line times only, so it is made then
+ * too, within the same three questions. A song kept with line times only is asked about
+ * once more now and then (see [wordTimes]), with at most two questions.
  *
  * @param appVersion the app's version, which the lyrics service asks every request to carry.
  */
@@ -56,10 +64,12 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
         _online.value = allowed
     }
 
+    /** When the service could not be reached for word times, it is not tried again for them before this, on the clock that only goes forwards. */
+    private var quietUntil = 0L
+
     override suspend fun find(track: Track, durationMs: Long, again: Boolean): LyricsResult {
         val song = LyricsKey.of(track)
-        // The setting is part of the question: "nothing, and not allowed to ask" is no answer once asking is allowed.
-        val asked = track.id + ":" + song + ":" + _online.value
+        val asked = question(track, song)
         if (!again) last?.let { if (it.first == asked) return it.second }
 
         // What is on the phone is read at once. Only asking the service waits its turn, so
@@ -70,6 +80,71 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
         last = if (settled) asked to result else null
         return result
     }
+
+    override suspend fun wordTimes(track: Track, durationMs: Long): Lyrics? {
+        if (!_online.value) return null
+        val song = LyricsKey.of(track)
+        val asked = question(track, song)
+        // Only for the words in hand, and only if they are the ones kept from an earlier
+        // look online with a time for each line and no more.
+        val shown = (last?.takeIf { it.first == asked }?.second as? LyricsResult.Found)?.lyrics ?: return null
+        if (shown.source != LyricsSource.Online || !shown.synced || shown.hasWordTimes) return null
+        if (SystemClock.elapsedRealtime() < quietUntil) return null
+        val saved = withContext(Dispatchers.IO) { kept(song) } ?: return null
+        if (saved.kind != LyricsStore.Words || saved.wordTimed) return null
+        // Asked not long ago, and it had none. A date ahead of today is a clock that was moved, and counts for nothing.
+        if (System.currentTimeMillis() - saved.askedAt in 0L until AskForWordsAfterMs) return null
+
+        val title = track.title.takeUnless { it == NoTitle } ?: return null
+        val artist = track.artist.takeUnless { it == NoArtist }
+        val album = track.album.takeUnless { it == NoAlbum }
+        val length = lengthOf(track, durationMs)
+        val seconds = secondsOf(length)
+
+        // First the record the words came from, by its number and nothing else: has it
+        // been given word times since? Words kept before the number was are asked for by
+        // the song's names, as they were the first time.
+        val number = saved.record
+        var answer: LrclibClient.Answer = when {
+            // Never asked: these words came a moment ago, or before word times were kept
+            // at all. Their own record is among what the search below brings back.
+            saved.askedAt == 0L -> LrclibClient.Answer.NotFound
+            number != null -> service.byId(number)
+            artist != null -> service.get(title, artist, album, seconds.takeIf { it in 1..3_600 })
+            else -> LrclibClient.Answer.NotFound
+        }
+        val first = (answer as? LrclibClient.Answer.Records)?.records?.firstOrNull()
+        var words = first?.let { withContext(Dispatchers.Default) { wordTimed(it, length) } }
+        // Then any other record of the same song that has them. Not for a song of no
+        // known length: nothing a search brought back could be told to be the same recording.
+        if (words == null && answer.isAnswer && seconds > 0) {
+            answer = service.search(SongNames.plainTitle(title), artist?.let(SongNames::mainArtist))
+            val others = (answer as? LrclibClient.Answer.Records)?.records
+            words = others?.let {
+                withContext(Dispatchers.Default) { wordTimedAmong(it, title, artist, seconds, length, sameWordsAs = lettersOf(shown)) }
+            }
+        }
+
+        val found = words
+        if (found == null) {
+            if (answer.isAnswer) {
+                // Asked, and it has none. That is noted, and stands for a month.
+                withContext(Dispatchers.IO) { keep { store.markAsked(song) } }
+            } else {
+                // Not reached, so nothing is known. Not noted against the song; but the
+                // service is not tried again for this at every song that comes along.
+                quietUntil = SystemClock.elapsedRealtime() + QuietMs
+            }
+            return null
+        }
+        withContext(Dispatchers.IO) { keep { store.putWords(song, found.text, found.record.id, wordTimed = true, asked = true) } }
+        // The answer in hand is replaced if it is still this song's: another may have been asked about meanwhile.
+        if (last?.first == asked) last = asked to LyricsResult.Found(found.lyrics)
+        return found.lyrics
+    }
+
+    /** What is being asked, as one name. The setting is part of it: "nothing, and not allowed to ask" is no answer once asking is allowed. */
+    private fun question(track: Track, song: String): String = track.id + ":" + song + ":" + _online.value
 
     override suspend fun deleteDownloaded(): Int {
         last = null
@@ -148,13 +223,16 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
         val title = track.title.takeUnless { it == NoTitle } ?: return LyricsResult.Missing(NoLyrics.NotFound)
         val artist = track.artist.takeUnless { it == NoArtist }
         val album = track.album.takeUnless { it == NoAlbum }
-        val length = (if (durationMs > 0L) durationMs else track.durationMs).coerceAtLeast(0L)
-        val seconds = ((length + 500L) / 1_000L).toInt()
+        val length = lengthOf(track, durationMs)
+        val seconds = secondsOf(length)
         // The service takes a length of between one second and an hour, and nothing outside that.
         val sent = seconds.takeIf { it in 1..3_600 }
 
         var answer: LrclibClient.Answer = LrclibClient.Answer.NotFound
         var record: LrclibClient.Record? = null
+        // A song is searched for once. What that gave is kept by, in case it is wanted twice.
+        var searchMade = false
+        var searched: List<LrclibClient.Record>? = null
 
         // First for exactly this song, by the names the user sees.
         if (artist != null) {
@@ -173,7 +251,9 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
         // Last a search, whose answers are only something like the song and have to be judged.
         if (record == null && answer.isAnswer) {
             answer = service.search(SongNames.plainTitle(title), artist?.let(SongNames::mainArtist))
-            record = (answer as? LrclibClient.Answer.Records)?.records?.let { best(it, title, artist, seconds) }
+            searchMade = true
+            searched = (answer as? LrclibClient.Answer.Records)?.records
+            record = searched?.let { best(it, title, artist, seconds) }
         }
 
         val found = record ?: return when (answer) {
@@ -192,31 +272,139 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
             return LyricsResult.Instrumental
         }
 
+        // Words timed one by one, if this record has them and they hold up. If not, some
+        // other record of the same song may. A search that was made to find the song has
+        // the others in hand already. No further question is put now, with words waiting
+        // to be shown: that one is asked once they are up, by wordTimes.
+        var words = withContext(Dispatchers.Default) { wordTimed(found, length) }
+        val others = searched
+        if (words == null && others != null) {
+            words = withContext(Dispatchers.Default) {
+                val theirs = (found.synced ?: found.plain)?.let { LrcParser.parse(it, LyricsSource.Online) }?.let(::lettersOf)
+                wordTimedAmong(others, title, artist, seconds, length, sameWordsAs = theirs)
+            }
+        }
+        // Whether every record of the song has now been looked at for word times.
+        val askedForWords = words != null || searchMade
+        val wordByWord = words
+        if (wordByWord != null) {
+            // Kept as timed text with a time before each word: the line times and the plain words are both in it.
+            withContext(Dispatchers.IO) {
+                keep { store.putWords(song, wordByWord.text, wordByWord.record.id, wordTimed = true, asked = true) }
+            }
+            return LyricsResult.Found(wordByWord.lyrics)
+        }
+
         // Timed words whose last line comes after the song has ended were timed for another
         // recording. The words are still right; the times are left off.
-        val timed = found.synced?.let { LrcParser.parse(it, LyricsSource.Online) }
-            ?.takeIf { it.synced && (length == 0L || (it.lines.lastOrNull()?.startMs ?: 0L) <= length + LateByMs) }
-        val words = if (timed != null) found.synced else found.plain ?: found.synced?.let(::withoutTimes)
-        val lyrics = timed ?: words?.let { LrcParser.parse(it, LyricsSource.Online) }
-        if (lyrics == null || words == null) {
+        val timed = found.synced?.let { LrcParser.parse(it, LyricsSource.Online) }?.takeIf { it.synced && inTime(it, length) }
+        val text = if (timed != null) found.synced else found.plain ?: found.synced?.let(::withoutTimes)
+        val lyrics = timed ?: text?.let { LrcParser.parse(it, LyricsSource.Online) }
+        if (lyrics == null || text == null) {
             withContext(Dispatchers.IO) { keep { store.putMiss(song) } }
             return LyricsResult.Missing(NoLyrics.NotFound)
         }
         // Kept once: the timed text when there is one, since the plain words are in it.
-        withContext(Dispatchers.IO) { keep { store.putWords(song, words) } }
+        // With it, whether the service has now been asked for word times, so that it is not asked again tomorrow.
+        withContext(Dispatchers.IO) {
+            keep { store.putWords(song, text, found.id, wordTimed = lyrics.hasWordTimes, asked = askedForWords) }
+        }
         return LyricsResult.Found(lyrics)
     }
 
     /**
-     * The one of a search's answers that is this song, or null if none can be trusted to
-     * be. A search matches on words, so its answers include other songs and other
-     * recordings, and the wrong words are worse than none. An answer is only taken if its
-     * title is this title, its artist is this artist where the artist is known, and its
-     * length is this length where both are known. With no artist to go by, answers that
-     * agree on all of that and still name different artists cannot be told apart, and
-     * none is taken.
+     * A record's words with a time for each of them.
+     *
+     * @property text as they are kept: timed text with a time before each word.
+     * @property lyrics as they are shown, which is [text] read back.
      */
-    private fun best(records: List<LrclibClient.Record>, title: String, artist: String?, seconds: Int): LrclibClient.Record? {
+    private class WordTimed(val record: LrclibClient.Record, val text: String, val lyrics: Lyrics)
+
+    /**
+     * The record's words timed one by one, or null if it has none that can be used: it
+     * does not claim any, its Lyricsfile cannot be read, the times were made for another
+     * recording, or too few lines came through the checks for the song to be followed
+     * word by word. Not for the main thread: it reads a text of some tens of kilobytes.
+     */
+    private fun wordTimed(record: LrclibClient.Record, lengthMs: Long): WordTimed? {
+        if (!record.wordTimed || record.instrumental) return null
+        // Word times are only right for the recording they were made on. A record a few
+        // seconds longer or shorter may have the same words, and not the same timing.
+        if (lengthMs > 0L && record.seconds > 0.0 && abs(record.seconds - lengthMs / 1_000.0) > SameRecordingSeconds) return null
+        val text = record.lyricsfile?.let(Lyricsfile::toLrc) ?: return null
+        val lyrics = LrcParser.parse(text, LyricsSource.Online) ?: return null
+        if (!lyrics.synced || !inTime(lyrics, lengthMs)) return null
+        val sung = lyrics.lines.count { it.text.isNotEmpty() }
+        val wordByWord = lyrics.lines.count { it.words != null }
+        return if (wordByWord > 0 && wordByWord * 2 >= sung) WordTimed(record, text, lyrics) else null
+    }
+
+    /**
+     * Among a search's answers, the nearest in length that is this song, is as long as it
+     * to within two seconds, and has word times that hold up. Only the nearest few are
+     * read: each is a text to work through.
+     */
+    private fun wordTimedAmong(
+        records: List<LrclibClient.Record>,
+        title: String,
+        artist: String?,
+        seconds: Int,
+        lengthMs: Long,
+        sameWordsAs: String?,
+    ): WordTimed? {
+        if (seconds <= 0) return null
+        return fitting(records, title, artist, seconds)
+            .filter { it.wordTimed && it.seconds > 0.0 && abs(it.seconds - seconds) <= SameRecordingSeconds }
+            .sortedBy { abs(it.seconds - seconds) }
+            .take(WordTimedTries)
+            .firstNotNullOfOrNull { record ->
+                // The same song under the same names can still be other words: written in
+                // Latin letters, say, where the ones in hand are not. Those are not taken.
+                wordTimed(record, lengthMs)?.takeIf { sameWordsAs == null || sameWords(sameWordsAs, lettersOf(it.lyrics)) }
+            }
+    }
+
+    /** A song's words run together with nothing but their letters and figures: what two writings-down of the same words share. */
+    private fun lettersOf(lyrics: Lyrics): String = buildString {
+        for (line in lyrics.lines) for (letter in line.text) if (letter.isLetterOrDigit()) append(letter.lowercaseChar())
+    }
+
+    /** True if two sets of words open the same way, letter for letter, for a good stretch. */
+    private fun sameWords(one: String, other: String): Boolean {
+        val stretch = minOf(one.length, other.length, SameWordsStretch)
+        return stretch > 0 && one.regionMatches(0, other, 0, stretch)
+    }
+
+    /** True unless the last line comes after the song has ended, which is timing made for another recording. */
+    private fun inTime(lyrics: Lyrics, lengthMs: Long): Boolean =
+        lengthMs == 0L || (lyrics.lines.lastOrNull()?.startMs ?: 0L) <= lengthMs + LateByMs
+
+    /** How long the song is: as the player measured it, or failing that as the library has it. */
+    private fun lengthOf(track: Track, durationMs: Long): Long = (if (durationMs > 0L) durationMs else track.durationMs).coerceAtLeast(0L)
+
+    private fun secondsOf(lengthMs: Long): Int = ((lengthMs + 500L) / 1_000L).toInt()
+
+    /**
+     * The one of a search's answers that is this song, or null if none can be trusted to
+     * be. Words before the say-so that there are none, since a version without singing is
+     * as long as the one with; then words with their times; then the nearest in length.
+     */
+    private fun best(records: List<LrclibClient.Record>, title: String, artist: String?, seconds: Int): LrclibClient.Record? =
+        fitting(records, title, artist, seconds).minWithOrNull(
+            compareBy<LrclibClient.Record> { it.instrumental }
+                .thenBy { it.synced == null }
+                .thenBy { abs(it.seconds - seconds) },
+        )
+
+    /**
+     * Those of a search's answers that are this song. A search matches on words, so its
+     * answers include other songs and other recordings, and the wrong words are worse
+     * than none. An answer is only taken if its title is this title, its artist is this
+     * artist where the artist is known, and its length is this length where both are
+     * known. With no artist to go by, answers that agree on all of that and still name
+     * different artists cannot be told apart, and none is taken.
+     */
+    private fun fitting(records: List<LrclibClient.Record>, title: String, artist: String?, seconds: Int): List<LrclibClient.Record> {
         val wantedTitle = SongNames.folded(SongNames.plainTitle(title))
         val wantedArtist = artist?.let { SongNames.folded(SongNames.mainArtist(it)) }
         val slack = max(3.0, seconds * 0.02)
@@ -227,14 +415,7 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
                 (wantedArtist.isNullOrEmpty() || theirArtist.contains(wantedArtist) || (theirArtist.isNotEmpty() && wantedArtist.contains(theirArtist))) &&
                 (seconds <= 0 || record.seconds <= 0.0 || abs(record.seconds - seconds) <= slack)
         }
-        if (artist == null && fitting.distinctBy { SongNames.folded(it.artist) }.size > 1) return null
-        // Words before the say-so that there are none, since a version without singing is
-        // as long as the one with; then words with their times; then the nearest in length.
-        return fitting.minWithOrNull(
-            compareBy<LrclibClient.Record> { it.instrumental }
-                .thenBy { it.synced == null }
-                .thenBy { abs(it.seconds - seconds) },
-        )
+        return if (artist == null && fitting.distinctBy { SongNames.folded(it.artist) }.size > 1) emptyList() else fitting
     }
 
     /** Timed text with its times left off, for when only the words can be trusted. */
@@ -259,6 +440,21 @@ class LocalLyricsRepository(context: Context, appVersion: String) : LyricsReposi
 
         /** How far past the end of the song a timed line may fall and the timing still be believed. */
         const val LateByMs = 10_000L
+
+        /** How long a "no word times" stands before a song kept with line times is asked about once more. */
+        const val AskForWordsAfterMs = 30L * 24 * 60 * 60 * 1000
+
+        /** After the service could not be reached for word times, how long before it is tried for them again. */
+        const val QuietMs = 10L * 60 * 1000
+
+        /** A record this near the song in length is the same recording, and its word times can be believed for it. */
+        const val SameRecordingSeconds = 2.0
+
+        /** How many letters two sets of words have to open with in common to count as the same words. */
+        const val SameWordsStretch = 120
+
+        /** How many of a search's word-timed records are read through before giving up on word times. */
+        const val WordTimedTries = 3
 
         /** What the library calls a song, an artist and an album whose file names none. */
         const val NoTitle = "Untitled"

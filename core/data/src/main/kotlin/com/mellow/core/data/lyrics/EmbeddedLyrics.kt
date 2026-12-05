@@ -154,6 +154,7 @@ internal object EmbeddedLyrics {
             for (piece in pieces) lines += LyricLine(piece.time, piece.text.trim())
         } else {
             val line = StringBuilder()
+            val marks = ArrayList<WordMark>()
             var lineAt = pieces.first().time
             var open = false
             for (piece in pieces) {
@@ -161,21 +162,40 @@ internal object EmbeddedLyrics {
                 for ((index, part) in parts.withIndex()) {
                     // Every part after the first follows a line end, and so starts a new line.
                     if (index > 0) {
-                        if (open) lines += LyricLine(lineAt, line.toString().trim())
+                        if (open) lines += lineOfPieces(lineAt, line, marks)
                         line.setLength(0)
+                        marks.clear()
                         open = false
                     }
                     if (part.isNotEmpty()) {
                         if (!open) lineAt = piece.time
+                        // A piece within a line is a word of it, or a syllable, with a time of its own.
+                        marks += WordMark(line.length, piece.time)
                         line.append(part)
                         open = true
                     }
                 }
             }
-            if (open) lines += LyricLine(lineAt, line.toString().trim())
+            if (open) lines += lineOfPieces(lineAt, line, marks)
         }
         lines.sortBy { it.startMs }
         return lines.takeIf { found -> found.count { it.text.isNotEmpty() } >= 2 }
+    }
+
+    /**
+     * A line that was written as several pieces. The time of each piece is kept as the
+     * time of a word, where those times hold up; the line is whole either way.
+     *
+     * @param marks where each piece begins in [pieces], and when.
+     */
+    private fun lineOfPieces(startMs: Long, pieces: CharSequence, marks: List<WordMark>): LyricLine {
+        val whole = pieces.toString()
+        val text = whole.trim()
+        if (marks.size < 2 || text.isEmpty()) return LyricLine(startMs, text)
+        // The blanks taken off the front moved every letter after them. The marks move too.
+        val lead = whole.length - whole.trimStart().length
+        val moved = marks.map { WordMark((it.at - lead).coerceAtLeast(0), it.ms) }
+        return LyricLine(startMs, text, words = WordMarks.read(text, moved, 0L, startMs, null))
     }
 
     /** Where the text starting at [from] ends: the index of the zero that closes it (two zeros for UTF-16), or -1. */

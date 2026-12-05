@@ -89,6 +89,16 @@ interface PlaybackController {
     /** Position in the current track, in milliseconds, sampled for as long as it is collected. */
     val position: Flow<Long>
 
+    /**
+     * Position in the current track at this very moment, in milliseconds. For what has to
+     * move with the sound and not a step behind it, such as the words of a song lighting
+     * as they are sung; [position] is sampled, and is for clocks and bars.
+     *
+     * Cheap enough to call every frame, and it allocates nothing: the player reports where
+     * it is every so often, and this is that report carried forward by the time since.
+     */
+    fun positionNow(): Long
+
     /** What is lined up after the current track. */
     val upNext: StateFlow<UpNext>
 

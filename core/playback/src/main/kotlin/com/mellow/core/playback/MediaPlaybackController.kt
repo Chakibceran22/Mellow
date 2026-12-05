@@ -145,6 +145,8 @@ class MediaPlaybackController(context: Context) : PlaybackController {
         }
     }
 
+    override fun positionNow(): Long = controller?.currentPosition?.coerceAtLeast(0L) ?: resting?.positionMs ?: 0L
+
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             // Something outside the app (a watch, a car) asked the player itself to

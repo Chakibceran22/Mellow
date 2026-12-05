@@ -59,6 +59,9 @@ internal fun rememberLightingEngine(): LightingEngine {
     return engine
 }
 
-/** True when the user has turned animations off in system settings. */
-internal fun Context.prefersReducedMotion(): Boolean =
+/**
+ * True when the user has turned animations off in system settings. For whatever moves by
+ * a clock of its own, and so has to be told to make its changes at once instead.
+ */
+fun Context.prefersReducedMotion(): Boolean =
     Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f

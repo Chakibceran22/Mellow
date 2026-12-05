@@ -34,7 +34,8 @@ import kotlin.random.Random
  *    JSON when it says it is JSON.
  *
  * What a request carries is what the service needs to find the song and nothing more: its
- * title, and where known its artist, album and length in seconds.
+ * title, and where known its artist, album and length in seconds; or, for a record it
+ * has already given, that record's number and nothing else.
  *
  * @param userAgent how the app names itself to the service.
  * @param memory where a wait the service asked for is kept from one run of the app to the next.
@@ -62,17 +63,25 @@ internal class LrclibClient(private val userAgent: String, private val memory: S
     /**
      * One entry in the database.
      *
+     * @property id the number the service knows the record by, which stays the same for
+     *   good. Null if the answer did not give one.
      * @property seconds how long the recording is.
      * @property instrumental true for a song known to have no words.
-     * @property synced the words with their times, in LRC form. [plain] is the same words without.
+     * @property synced the words with a time for each line, in LRC form. [plain] is the same words without.
+     * @property wordTimed the service's own say-so that [lyricsfile] times each word.
+     * @property lyricsfile the words with a time for each word, as a Lyricsfile. Only kept
+     *   when [wordTimed]: every record has one, and for the rest it says nothing [synced] does not.
      */
     class Record(
+        val id: Long?,
         val title: String,
         val artist: String,
         val seconds: Double,
         val instrumental: Boolean,
         val plain: String?,
         val synced: String?,
+        val wordTimed: Boolean,
+        val lyricsfile: String?,
     )
 
     private val oneAtATime = Mutex()
@@ -96,6 +105,12 @@ internal class LrclibClient(private val userAgent: String, private val memory: S
         }
         return ask("/api/get", query) { body -> listOf(record(JSONObject(body))) }
     }
+
+    /**
+     * The record with this number, as it is now. For a record fetched earlier: whether it
+     * has been given word times since. No name is sent.
+     */
+    suspend fun byId(id: Long): Answer = ask("/api/get/$id", emptyList()) { body -> listOf(record(JSONObject(body))) }
 
     /** The records whose title, and artist if given, are something like these. */
     suspend fun search(title: String, artist: String?): Answer {
@@ -122,7 +137,8 @@ internal class LrclibClient(private val userAgent: String, private val memory: S
         }
 
     private fun send(path: String, query: List<Pair<String, String>>, read: (String) -> List<Record>): Answer {
-        val address = Host + path + "?" + query.joinToString("&") { (name, value) -> name + "=" + URLEncoder.encode(value, "UTF-8") }
+        val asked = query.joinToString("&") { (name, value) -> name + "=" + URLEncoder.encode(value, "UTF-8") }
+        val address = if (asked.isEmpty()) Host + path else "$Host$path?$asked"
         var connection: HttpURLConnection? = null
         return try {
             val open = URL(address).openConnection() as HttpURLConnection
@@ -168,14 +184,22 @@ internal class LrclibClient(private val userAgent: String, private val memory: S
         memory.edit().putLong(KeyNotBefore, notBefore).apply()
     }
 
-    private fun record(json: JSONObject) = Record(
-        title = json.words("trackName").orEmpty(),
-        artist = json.words("artistName").orEmpty(),
-        seconds = json.optDouble("duration", 0.0),
-        instrumental = json.optBoolean("instrumental", false),
-        plain = json.words("plainLyrics"),
-        synced = json.words("syncedLyrics"),
-    )
+    private fun record(json: JSONObject): Record {
+        // Absent, null or anything but true: the record is taken to time its lines only.
+        val wordTimed = json.optBoolean("hasWordSync", false)
+        return Record(
+            id = json.optLong("id", 0L).takeIf { it > 0L },
+            title = json.words("trackName").orEmpty(),
+            artist = json.words("artistName").orEmpty(),
+            seconds = json.optDouble("duration", 0.0),
+            instrumental = json.optBoolean("instrumental", false),
+            plain = json.words("plainLyrics"),
+            synced = json.words("syncedLyrics"),
+            wordTimed = wordTimed,
+            // Twenty of these come back from one search. Only the ones that add something are held on to.
+            lyricsfile = if (wordTimed) json.words("lyricsfile") else null,
+        )
+    }
 
     /** A text field that may be absent, null or empty, any of which means there is none. */
     private fun JSONObject.words(name: String): String? =
