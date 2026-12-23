@@ -86,6 +86,14 @@ internal class SongFiles(context: Context) {
     }
 
     /**
+     * Puts other sound in this song. [build] is handed a copy of the song as it is and
+     * writes the song as it should be, throwing if it cannot or if what it wrote does not
+     * check out. That then goes over the song by the same steps as any other change, and
+     * like any other it cannot be taken back.
+     */
+    suspend fun rewrite(trackId: Long, build: (current: File, next: File) -> Unit): Outcome = change(trackId, build)
+
+    /**
      * The picture inside this song's file, as it is stored there, or null if it has none
      * or the file cannot be read. Only reads: the file is opened as any player opens it.
      */

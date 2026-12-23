@@ -5,11 +5,14 @@ import com.adamglin.PhosphorIcons
 import com.adamglin.phosphoricons.Bold
 import com.adamglin.phosphoricons.Fill
 import com.adamglin.phosphoricons.Regular
+import com.adamglin.phosphoricons.bold.ArrowClockwise
+import com.adamglin.phosphoricons.bold.ArrowCounterClockwise
 import com.adamglin.phosphoricons.bold.ArrowsClockwise
 import com.adamglin.phosphoricons.bold.CaretDown
 import com.adamglin.phosphoricons.bold.CaretLeft
 import com.adamglin.phosphoricons.bold.CaretRight
 import com.adamglin.phosphoricons.bold.Check
+import com.adamglin.phosphoricons.bold.Crop
 import com.adamglin.phosphoricons.bold.DotsSixVertical
 import com.adamglin.phosphoricons.bold.DotsThree
 import com.adamglin.phosphoricons.bold.Faders
@@ -20,6 +23,7 @@ import com.adamglin.phosphoricons.bold.ListPlus
 import com.adamglin.phosphoricons.bold.MagnifyingGlass
 import com.adamglin.phosphoricons.bold.MicrophoneStage
 import com.adamglin.phosphoricons.bold.MinusCircle
+import com.adamglin.phosphoricons.bold.MusicNotesPlus
 import com.adamglin.phosphoricons.bold.PencilSimple
 import com.adamglin.phosphoricons.bold.Plus
 import com.adamglin.phosphoricons.bold.Queue
@@ -27,9 +31,12 @@ import com.adamglin.phosphoricons.bold.Repeat
 import com.adamglin.phosphoricons.bold.RepeatOnce
 import com.adamglin.phosphoricons.bold.RowsPlusBottom
 import com.adamglin.phosphoricons.bold.RowsPlusTop
+import com.adamglin.phosphoricons.bold.Scissors
 import com.adamglin.phosphoricons.bold.Shuffle
+import com.adamglin.phosphoricons.bold.SplitHorizontal
 import com.adamglin.phosphoricons.bold.Trash
 import com.adamglin.phosphoricons.bold.User
+import com.adamglin.phosphoricons.bold.Waveform
 import com.adamglin.phosphoricons.bold.VinylRecord as VinylRecordBold
 import com.adamglin.phosphoricons.bold.X
 import com.adamglin.phosphoricons.fill.GearSix
@@ -139,6 +146,25 @@ object MellowIcons {
 
     /** Brings something in from a file. */
     val OpenFile: ImageVector get() = PhosphorIcons.Bold.FolderOpen
+
+    /** A song's sound, as something to cut and join. */
+    val EditAudio: ImageVector get() = PhosphorIcons.Bold.Waveform
+
+    /** Takes back the last thing done, and does it again. */
+    val Undo: ImageVector get() = PhosphorIcons.Bold.ArrowCounterClockwise
+    val Redo: ImageVector get() = PhosphorIcons.Bold.ArrowClockwise
+
+    /** Keeps the marked part of a song and drops the rest. */
+    val KeepPart: ImageVector get() = PhosphorIcons.Bold.Crop
+
+    /** Cuts the marked part out of a song. */
+    val CutOut: ImageVector get() = PhosphorIcons.Bold.Scissors
+
+    /** Makes two songs of one. */
+    val Split: ImageVector get() = PhosphorIcons.Bold.SplitHorizontal
+
+    /** Joins another song on. */
+    val AddSong: ImageVector get() = PhosphorIcons.Bold.MusicNotesPlus
 
     val Home: ImageVector get() = PhosphorIcons.Regular.HouseOutline
     val HomeSelected: ImageVector get() = PhosphorIcons.Fill.House

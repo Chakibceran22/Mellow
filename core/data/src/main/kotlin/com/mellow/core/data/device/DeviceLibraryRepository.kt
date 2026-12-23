@@ -20,7 +20,14 @@ import com.mellow.core.data.LibraryAccess
 import com.mellow.core.data.AwaitingWrite
 import com.mellow.core.data.EditsInMellow
 import com.mellow.core.data.LibraryRepository
+import com.mellow.core.data.OpenedSong
+import com.mellow.core.data.RenderedSound
+import com.mellow.core.data.SongAudioEditor
 import com.mellow.core.data.SongChanges
+import com.mellow.core.data.SoundEdit
+import com.mellow.core.data.SoundSaved
+import com.mellow.core.data.Waveform
+import com.mellow.core.data.device.audio.SongSound
 import com.mellow.core.data.device.tags.Mp3Tag
 import com.mellow.core.data.local.Pictures
 import com.mellow.core.model.Album
@@ -29,6 +36,7 @@ import com.mellow.core.model.Artwork
 import com.mellow.core.model.SearchResults
 import com.mellow.core.model.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,7 +66,7 @@ import kotlin.coroutines.resume
  * What the user has edited about a track (see [TrackEdits]) is laid over each row as it is
  * read, so everything above this class sees the edited track and nothing else has to know.
  */
-class DeviceLibraryRepository(context: Context) : LibraryRepository {
+class DeviceLibraryRepository(context: Context) : LibraryRepository, SongAudioEditor {
 
     private val context = context.applicationContext
     private val resolver: ContentResolver = this.context.contentResolver
@@ -66,6 +74,9 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
     internal val pictures = Pictures(this.context)
     internal val edits = TrackEdits(this.context, pictures)
     private val songFiles = SongFiles(this.context)
+
+    /** The sound of the songs, for cutting and joining: see [SongAudioEditor]. */
+    private val sound = SongSound(this.context, songFiles)
     private val notes = this.context.getSharedPreferences("song-pictures", Context.MODE_PRIVATE)
 
     /**
@@ -431,6 +442,34 @@ class DeviceLibraryRepository(context: Context) : LibraryRepository {
             }
         }
         return batch
+    }
+
+    // ── Cutting and joining ─────────────────────────────────────────────────
+
+    override val canEditAudio: Boolean get() = sound.canEdit
+
+    override suspend fun openForEditing(trackId: String): OpenedSong = sound.open(trackId)
+
+    override fun waveform(trackId: String): Flow<Waveform> = sound.waveform(trackId)
+
+    override suspend fun render(edit: SoundEdit, tagFrom: String): RenderedSound? = sound.render(edit)
+
+    override suspend fun forgetRendered() = sound.forgetRendered()
+
+    override suspend fun saveAsNewSong(edit: SoundEdit, basedOn: String, title: String): SoundSaved {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return SoundSaved.Failed
+        val origin = tracksAsFiled(listOf(basedOn)).firstOrNull()
+        val saved = sound.saveAsNew(edit, basedOn, title, origin?.artist, origin?.album)
+        // Android lists the new file by itself. The library is told to look again.
+        if (saved is SoundSaved.Done) _revision.update { it + 1 }
+        return saved
+    }
+
+    override suspend fun replaceSound(trackId: String, edit: SoundEdit): SoundSaved {
+        val saved = sound.replace(trackId, edit)
+        // The song is another length now, which Android only learns by reading it again.
+        if (saved is SoundSaved.Done) announceWrites(listOfNotNull(trackId.toLongOrNull()))
+        return saved
     }
 
     /**

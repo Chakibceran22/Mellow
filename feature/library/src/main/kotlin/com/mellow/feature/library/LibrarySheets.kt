@@ -75,6 +75,9 @@ import com.mellow.feature.library.component.LibraryDimens
  *   asked about that by an activity, so it is the shell's to do.
  * @param onGoToAlbum the user asked to see the album this song is from. Getting there may
  *   mean changing tab, which is the shell's to do. [onGoToArtist] likewise.
+ * @param onEditAudio the user asked to cut this song up or join another on. The editor
+ *   for that is another part of the app, which the shell opens. Null where the phone
+ *   gives no way to save what would be made, and the row is then not offered.
  */
 @Composable
 fun BoxScope.LibrarySheets(
@@ -82,6 +85,7 @@ fun BoxScope.LibrarySheets(
     onDeleteFromPhone: (Set<String>) -> Unit = {},
     onGoToAlbum: (trackId: String) -> Unit = {},
     onGoToArtist: (trackId: String) -> Unit = {},
+    onEditAudio: ((trackId: String) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sheet = viewModel.sheet
@@ -158,6 +162,12 @@ fun BoxScope.LibrarySheets(
                     shown.trackIds.firstOrNull()?.let(onGoToArtist)
                 },
                 onEdit = { viewModel.askToEdit(shown.trackIds) },
+                onEditAudio = onEditAudio?.let { open ->
+                    {
+                        viewModel.dismissSheet()
+                        shown.trackIds.firstOrNull()?.let(open)
+                    }
+                },
                 onRemove = { viewModel.removeFromOpen(shown.trackIds) },
                 onDelete = {
                     viewModel.dismissSheet()
@@ -659,6 +669,7 @@ private fun MoreActions(
     onGoToAlbum: () -> Unit,
     onGoToArtist: () -> Unit,
     onEdit: () -> Unit,
+    onEditAudio: (() -> Unit)?,
     onRemove: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -686,6 +697,15 @@ private fun MoreActions(
         title = "Edit",
         subtitle = if (one) "Change its name and its cover" else "Give them all one cover",
     )
+    // The sound of one song at a time. Null where the phone gives no way to save what is made.
+    if (one && onEditAudio != null) {
+        SheetRow(
+            onClick = onEditAudio,
+            leading = { IconTile(MellowIcons.EditAudio) },
+            title = "Edit audio",
+            subtitle = "Cut it, split it, or join another song on",
+        )
+    }
     if (inPlaylist) {
         SheetRow(
             onClick = onRemove,

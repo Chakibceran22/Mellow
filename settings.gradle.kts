@@ -39,6 +39,8 @@ include(":core:playback")
 // Feature modules never depend on each other; they meet only in :app.
 include(":feature:home")
 include(":feature:library")
+// Cutting a song up and joining songs together.
+include(":feature:editor")
 include(":feature:player")
 include(":feature:search")
 include(":feature:settings")

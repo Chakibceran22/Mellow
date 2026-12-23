@@ -5,6 +5,7 @@ import com.mellow.core.data.AppearanceRepository
 import com.mellow.core.data.LibraryRepository
 import com.mellow.core.data.LyricsRepository
 import com.mellow.core.data.PlaylistRepository
+import com.mellow.core.data.SongAudioEditor
 import com.mellow.core.data.device.DeviceLibraryRepository
 import com.mellow.core.data.local.LocalAppearanceRepository
 import com.mellow.core.data.lyrics.LocalLyricsRepository
@@ -16,6 +17,7 @@ import com.mellow.core.playback.PlaybackController
 import com.mellow.core.playback.QueueSource
 import com.mellow.core.playback.QueueTail
 import com.mellow.core.playback.QueueTails
+import com.mellow.core.playback.SoundPreview
 
 /**
  * Where interfaces meet their implementations. This is the only place that names a
@@ -31,6 +33,12 @@ class AppContainer(context: Context) {
 
     /** The music already stored on the phone, as the user has edited it. */
     val library: LibraryRepository = deviceLibrary
+
+    /** The sound of those songs, for cutting them up and joining them. */
+    val audioEditor: SongAudioEditor = deviceLibrary
+
+    /** Makes the player an edit is listened to on before it is saved. One for each time the editor is opened. */
+    val makeSoundPreview: () -> SoundPreview = { SoundPreview(context.applicationContext) }
 
     /**
      * The playlists the user makes out of it, kept in the app's own storage. It is given

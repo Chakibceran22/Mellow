@@ -70,6 +70,8 @@ import com.mellow.core.designsystem.light.LightField
 import com.mellow.core.designsystem.light.LocalLighting
 import com.mellow.core.designsystem.theme.MellowMotion
 import com.mellow.core.designsystem.theme.MellowTheme
+import com.mellow.feature.editor.EditorScreen
+import com.mellow.feature.editor.EditorViewModel
 import com.mellow.feature.home.HomeScreen
 import com.mellow.feature.home.HomeViewModel
 import com.mellow.feature.library.BrowseViewModel
@@ -129,6 +131,9 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
         ),
     )
     val playerViewModel: PlayerViewModel = viewModel(factory = PlayerViewModel.factory(container.playback, container.lyrics))
+    val editorViewModel: EditorViewModel = viewModel(
+        factory = EditorViewModel.factory(container.library, container.audioEditor, container.playback, container.makeSoundPreview),
+    )
     val player by playerViewModel.uiState.collectAsStateWithLifecycle()
     val library by libraryViewModel.uiState.collectAsStateWithLifecycle()
     val browsing by browseViewModel.uiState.collectAsStateWithLifecycle()
@@ -184,6 +189,8 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     LaunchedEffect(browseViewModel) {
         browseViewModel.messages.collect { toast = it }
     }
+    // What the editor has to say once it has closed: that the song was saved.
+    val editorOpen = editorViewModel.isOpen
 
     // An album or an artist can be asked for from any page: a song picked on Home, an
     // album found in Search. Their pages are in the Library, so that is where the app goes
@@ -255,10 +262,12 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
     // handler because the order matters and several handlers would each have to know
     // about the others.
     BackHandler(
-        enabled = libraryViewModel.sheet != null || sheetOpen || selection.active ||
+        enabled = editorOpen || libraryViewModel.sheet != null || sheetOpen || selection.active ||
             (onLibraryPage && (library.open != null || browsing.trail.isNotEmpty())) || (onSettingsPage && equalizerOpen),
     ) {
         when {
+            // The editor covers everything, so it is what back means while it is up.
+            editorOpen -> editorViewModel.onBack()
             libraryViewModel.sheet != null -> libraryViewModel.dismissSheet()
             // The sheet of what is coming up sits on the open player, so it goes first.
             sheetOpen && playerViewModel.upNextOpen -> playerViewModel.hideUpNext()
@@ -287,7 +296,7 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
 
         // While the sheet is anywhere on screen, the room under it holds still: there are
         // then two full scenes to draw, and only the one in front needs to be alive.
-        val roomAlive = !sheetOnScreen
+        val roomAlive = !sheetOnScreen && !editorOpen
 
         GlassScene(
             modifier = Modifier
@@ -493,7 +502,7 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
             }
 
             GlassToast(
-                message = toast,
+                message = toast ?: editorViewModel.notice.takeIf { !editorOpen },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -513,6 +522,14 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
                 onGoToArtist = { trackId ->
                     selection.clear()
                     browseViewModel.openArtistOf(trackId, onOpened = ::goToLibrary)
+                },
+                onEditAudio = if (container.audioEditor.canEditAudio) {
+                    { trackId ->
+                        selection.clear()
+                        editorViewModel.open(trackId)
+                    }
+                } else {
+                    null
                 },
             )
         }
@@ -547,6 +564,15 @@ fun MellowApp(container: AppContainer, playerAskedAt: Long = 0L) {
             ) {
                 NowPlayingScreen(playerViewModel, visible = sheetOnScreen, onCollapse = { moveSheet(0f) })
             }
+        }
+
+        // The editor for a song's sound rises over everything, the player included.
+        AnimatedVisibility(
+            visible = editorOpen,
+            enter = fadeIn() + slideInVertically(MellowMotion.glide()) { it / 6 },
+            exit = fadeOut() + slideOutVertically(MellowMotion.glide()) { it / 6 },
+        ) {
+            EditorScreen(editorViewModel)
         }
     }
 }

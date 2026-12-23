@@ -94,6 +94,7 @@ dependencies {
     implementation(project(":core:playback"))
     implementation(project(":feature:home"))
     implementation(project(":feature:library"))
+    implementation(project(":feature:editor"))
     implementation(project(":feature:player"))
     implementation(project(":feature:search"))
     implementation(project(":feature:settings"))
